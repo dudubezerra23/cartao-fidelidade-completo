@@ -1,0 +1,35 @@
+# Blueprint do Render: publica o Cartão Fidelidade online (HTTPS)
+# para testar no iPhone sem computador. Guia: docs/PUBLICAR_ONLINE.md
+#
+# Plano gratuito = para TESTAR: o serviço dorme após ~15 min sem uso
+# (primeira abertura demora ~1 min) e o Postgres gratuito expira em
+# 30 dias. Para loja de verdade, troque os planos para pagos.
+databases:
+  - name: cartao-fidelidade-db
+    plan: free
+
+services:
+  - type: web
+    name: cartao-fidelidade
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: cartao-fidelidade-db
+          property: connectionString
+      - key: SECRET_KEY
+        generateValue: true
+      - key: DATA_ENCRYPTION_KEY
+        generateValue: true
+      - key: ADMIN_USERNAME
+        value: admin
+      # O Render pede este valor na publicação: escolha uma senha
+      # forte, só sua. É a senha do painel /admin.
+      - key: ADMIN_PASSWORD
+        sync: false
+      # Opcional: depois da primeira publicação, cole aqui o endereço
+      # https://... que o Render mostrar (ajuda a Carteira da Apple).
+      - key: PUBLIC_BASE_URL
+        sync: false

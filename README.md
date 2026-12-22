@@ -1,0 +1,131 @@
+# Cartão Fidelidade Wallet
+
+Cartão fidelidade digital que mora na **Carteira do iPhone (Apple
+Wallet)** e no **Google Wallet (Android)** — sem baixar app e sem
+cartão de papel. O cliente lê o QR Code no caixa, se cadastra em
+segundos e salva o cartão; a cada compra os pontos atualizam
+sozinhos; e quando ele passa perto da loja, o cartão aparece na tela
+mostrando quantos pontos faltam para o prêmio.
+
+## Como funciona
+
+1. **QR no caixa** — a loja imprime o QR (painel → QR Code do caixa).
+   O cliente lê, informa nome e WhatsApp e já ganha o ponto de
+   boas-vindas.
+2. **Botão "Adicionar à Carteira da Apple"** (e "Salvar no Google
+   Wallet") — o passe é gerado e assinado pelo servidor, com pontos,
+   progresso, código do cliente e a **localização da loja**.
+3. **Pontos automáticos** — o caixa lê o QR do cartão do cliente (ou
+   digita o código) no painel; o servidor avisa o iPhone via APNs e o
+   cartão na Carteira atualiza sozinho.
+4. **Perto da loja, o cartão acende** — a localização cadastrada faz o
+   passe aparecer na tela de bloqueio com o texto que você definir.
+5. **Resgate** — ao completar a meta, o caixa resgata o prêmio no
+   painel e o saldo volta a acumular.
+
+## Rodar agora (demonstração)
+
+Pré-requisito: Python 3.11+.
+
+- Windows: clique duas vezes em **`iniciar.bat`**
+- Linux/macOS: `./iniciar.sh`
+
+Abra **http://localhost:8000**:
+
+- **Loja (ADM):** `admin` / senha do `.env` (`ADMIN_PASSWORD`,
+  padrão de demonstração: `troque-esta-senha`) → painel com lançamento
+  de pontos, resgate, clientes, QR do caixa e configurações.
+- **Cliente:** `http://localhost:8000/loja/acai-do-cais` (loja de
+  demonstração) → cadastro → cartão com os botões da carteira.
+
+> Não abra os arquivos `.html` direto do zip: sem o servidor rodando,
+> nada é salvo no banco.
+
+## Testar no iPhone (ou qualquer celular)
+
+O servidor roda num **computador**; o celular acessa pela mesma rede
+Wi-Fi:
+
+1. No computador, extraia o zip e inicie (`iniciar.bat` no Windows ou
+   `./iniciar.sh` no Linux/macOS).
+2. O terminal mostra o endereço do celular, ex.:
+   `📱 No celular (mesmo Wi-Fi): http://192.168.0.10:8000`
+3. No iPhone, conectado no **mesmo Wi-Fi**, abra no Safari:
+   `http://192.168.0.10:8000/loja/acai-do-cais` para testar como
+   cliente, e `/admin` para o painel da loja.
+4. Se não abrir, libere o Python no firewall do Windows quando ele
+   perguntar (rede privada) e confira se o IP é o que o terminal
+   mostrou.
+
+> Nesse teste local você vê cadastro, cartão, pontos e painel no
+> iPhone. Para o botão **Adicionar à Carteira da Apple** concluir de
+> verdade, o sistema precisa estar publicado em **HTTPS público** e
+> com o certificado Apple Developer configurado (guia em `docs/`).
+
+## Publicar online (testar no iPhone sem computador)
+
+O pacote já vai pronto para publicar: `Dockerfile` + `render.yaml`
+(serviço + banco Postgres, plano gratuito para teste). Passo a
+passo em [docs/PUBLICAR_ONLINE.md](docs/PUBLICAR_ONLINE.md).
+Publicar resolve o endereço HTTPS público; o botão da Carteira da
+Apple continua precisando do certificado Apple Developer.
+
+## Design e localização — editáveis somente pelo ADM
+
+No painel, **somente a conta ADM (dono)** vê e altera:
+
+- **🎨 Design do cartão da loja** — texto do logo, cor de fundo, cor
+  do texto, cor dos rótulos e símbolo dos carimbos, com prévia ao vivo.
+- **📍 Localização da loja** — latitude, longitude, raio de aviso em
+  metros e o texto que aparece quando o cliente está perto. Tem botão
+  "Usar minha localização atual" para preencher estando na loja.
+- **⚙️ Regras da fidelidade** — nome, prêmio, meta, pontos por compra
+  e de boas-vindas.
+
+A conta **caixa** só lança pontos e resgata prêmio; não vê nem altera
+design/localização (o servidor recusa com 403).
+
+## Ativar as carteiras de verdade
+
+O código está pronto e testado; faltam só as credenciais das
+plataformas, que só o dono do negócio pode criar:
+
+- **Apple Wallet:** conta Apple Developer (US$ 99/ano) + certificado
+  Pass Type ID. Gere a chave/CSR com
+  `python -m scripts.gerar_csr_apple "Sua Empresa"`.
+- **Google Wallet:** conta de emissor no Google Pay & Wallet Console
+  + chave JSON da conta de serviço.
+
+Passo a passo completo: [docs/GUIA_APPLE_E_GOOGLE_WALLET.md](docs/GUIA_APPLE_E_GOOGLE_WALLET.md).
+Para o iPhone atualizar o cartão, o sistema precisa estar publicado
+num endereço HTTPS público (`PUBLIC_BASE_URL` no `.env`).
+
+## Dados e segurança
+
+- Banco SQLite em `data/fidelidade.db` dentro do projeto (PostgreSQL
+  trocando `DATABASE_URL`), independente da pasta de onde você inicia.
+- Nome e telefone dos clientes **criptografados (AES-256-GCM)**;
+  senhas com PBKDF2; token do passe só como hash no banco.
+- Backup = `data/` + `.env` + `certs/` juntos, em local seguro.
+  Não troque as chaves depois de já ter clientes cadastrados.
+
+## Testes
+
+```bash
+pip install pytest httpx
+pytest -q
+```
+
+Cobrem: cadastro pelo QR, pontos, resgate, persistência após
+reiniciar, banco cifrado, `.pkpass` assinado com localização e
+pontos, registro/atualização do passe no protocolo da Apple, link do
+Google Wallet, botões da carteira e design/localização só do ADM.
+
+## Estrutura
+
+```text
+app/            API, telas, geração/assinatura dos passes, push APNs
+scripts/        iniciar, gerar chaves, gerar CSR da Apple
+docs/           guia Apple/Google Wallet
+tests/          testes automatizados
+```
