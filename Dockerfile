@@ -8,7 +8,6 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY app ./app
 COPY scripts ./scripts
-COPY docs ./docs
 COPY README.md .
 
 # A hospedagem (Render etc.) informa a porta em $PORT; local é 8000.
