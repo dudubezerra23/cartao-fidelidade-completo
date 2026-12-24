@@ -445,6 +445,56 @@ def test_banco_antigo_promove_admin_existente(tmp_path):
     assert stores[0]["customers"] == 1
 
 
+def test_dono_admin_maiusculo_caixa_vira_adm_geral(tmp_path):
+    # Caso real de 2026-12-24: dono com usuário "ADMIN" (maiúsculas)
+    # e papel antigo "caixa", ADMIN_USERNAME=admin no servidor.
+    # Na subida ele vira ADM geral e enxerga a tela de lojas.
+    import sqlite3 as _sqlite3
+    client = TestClient(create_app(
+        make_settings(tmp_path, admin_username="ADMIN")))
+    signup(client)
+    raw = _sqlite3.connect(tmp_path / "fidelidade.db")
+    raw.execute("UPDATE users SET role='caixa'")
+    raw.commit(); raw.close()
+    # Sobe de novo com ADMIN_USERNAME em minúsculas.
+    client2 = TestClient(create_app(make_settings(tmp_path)))
+    headers = login(client2, username="ADMIN")
+    me = client2.get("/api/auth/me", headers=headers).json()
+    assert me["role"] == "superadmin"
+    assert me["is_super_admin"] is True
+    stores = client2.get("/api/super/businesses", headers=headers)
+    assert stores.status_code == 200 and len(stores.json()) == 1
+    # E mesmo se o ADMIN_USERNAME do servidor estiver diferente do
+    # usuário real do dono, sem superadmin o mais antigo é promovido.
+    raw = _sqlite3.connect(tmp_path / "fidelidade.db")
+    raw.execute("UPDATE users SET role='caixa'")
+    raw.commit(); raw.close()
+    client3 = TestClient(create_app(
+        make_settings(tmp_path, admin_username="outro-nome")))
+    headers3 = login(client3, username="ADMIN")
+    assert client3.get("/api/auth/me", headers=headers3).json()["role"] \
+        == "superadmin"
+
+
+def test_adm_de_loja_chamado_admin_nao_vira_adm_geral(client, tmp_path):
+    # Com dono já promovido, nenhum ADM de loja vira ADM geral:
+    # criar loja com usuário "ADMIN"/"Admin" é recusado (nome já
+    # existe, sem diferenciar maiúsculas) e reiniciar não promove
+    # ninguém além do dono.
+    super_admin = login(client)
+    refused = create_store(client, super_admin, admin_username="ADMIN")
+    assert refused.status_code in (400, 409, 422)
+    created = create_store(client, super_admin)
+    assert created.status_code in (200, 201), created.text
+    client2 = TestClient(create_app(make_settings(tmp_path)))
+    store_admin = login(client2, username="pizzariaze",
+                        password="pizza12345")
+    me = client2.get("/api/auth/me", headers=store_admin).json()
+    assert me["role"] == "admin"
+    assert client2.get("/api/super/businesses",
+                       headers=store_admin).status_code == 403
+
+
 def test_so_adm_geral_cria_loja_e_loja_nasce_com_adm_proprio(client):
     super_admin = login(client)
     created = create_store(client, super_admin)

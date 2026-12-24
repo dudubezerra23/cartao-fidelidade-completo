@@ -199,19 +199,38 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         role="superadmin",
                         business_id=business.id if business else None))
             db.commit()
-        # ADM geral (dono do sistema): o usuário de SUPER_ADMIN_USERNAME
-        # (ou, por padrão, o de ADMIN_USERNAME) é promovido na subida.
-        # É assim que quem já usa o sistema vira ADM geral sem trocar
-        # senha e sem passo manual no Render: o login continua o mesmo,
-        # só ganha a tela de cadastrar lojas. Usuários de loja criados
-        # pela tela geral têm outros nomes e nunca são promovidos.
+        # ADM geral (dono do sistema): promovido automaticamente na
+        # subida, sem trocar senha e sem passo manual no Render.
+        # Regra segura (correção de 2026-12-24, caso real: dono com
+        # usuário "ADMIN" em maiúsculas e papel antigo "caixa" não
+        # via a tela geral):
+        # 1. Se já existe um superadmin, ninguém mais é promovido —
+        #    assim um ADM de loja chamado "admin"/"Admin" criado
+        #    depois pela tela geral nunca vira dono do sistema.
+        # 2. Sem superadmin, promove o usuário MAIS ANTIGO cujo nome
+        #    case com SUPER_ADMIN_USERNAME/ADMIN_USERNAME sem
+        #    diferenciar maiúsculas/minúsculas (comparação no nome
+        #    descriptografado, não só no blind_index), qualquer que
+        #    seja o papel antigo dele (admin ou caixa).
+        # 3. Se nenhum nome casar (ex.: ADMIN_USERNAME no Render
+        #    diferente do usuário real do dono) e ainda não há
+        #    superadmin, promove o usuário mais antigo do sistema:
+        #    sem dono, o primeiro usuário criado é o dono; lojas
+        #    criadas pela tela geral só existem se já houver dono,
+        #    então nenhum ADM de loja é atingido por esta regra.
         owner_username = (settings.super_admin_username
-                          or settings.admin_username).strip()
-        if owner_username:
-            owner = db.scalar(select(User).where(
-                User.username_hash == blind_index(owner_username,
-                                                  "username")))
-            if owner is not None and owner.role != "superadmin":
+                          or settings.admin_username).strip().lower()
+        has_super = db.scalar(select(func.count(User.id)).where(
+            User.role == "superadmin")) > 0
+        if not has_super:
+            users = list(db.scalars(select(User).order_by(User.id)))
+            owner = next(
+                (u for u in users
+                 if (u.username or "").strip().lower() == owner_username),
+                None) if owner_username else None
+            if owner is None and users:
+                owner = users[0]
+            if owner is not None:
                 owner.role = "superadmin"
                 db.add(AuditLog(actor="sistema",
                                 action="promoveu_adm_geral",

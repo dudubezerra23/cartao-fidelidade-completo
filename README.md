@@ -48,7 +48,12 @@ mostrando quantos pontos faltam para o prêmio.
   ativa/desativa lojas e pode configurar qualquer loja. É o usuário
   de `ADMIN_USERNAME` (ou de `SUPER_ADMIN_USERNAME`, se você definir):
   na subida do sistema ele é promovido automaticamente, **sem trocar
-  a senha e sem passo manual** — o login continua o mesmo.
+  a senha e sem passo manual** — o login continua o mesmo. A
+  promoção não diferencia maiúsculas/minúsculas (usuário `ADMIN`
+  com `ADMIN_USERNAME=admin` funciona, mesmo com papel antigo de
+  caixa) e, se ainda não houver ADM geral e nenhum nome casar,
+  promove o usuário mais antigo do sistema. Depois que existe um
+  ADM geral, nenhum ADM de loja é promovido.
 - **ADM da loja** (dono da loja cliente): regras, design, localização,
   alertas, edição de dados com autorização e criação de caixas —
   **somente da própria loja**. Não vê nem altera clientes, pontos,
