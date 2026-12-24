@@ -18,14 +18,17 @@ def utcnow() -> datetime:
 
 
 class User(Base):
-    """Conta da loja (admin = dono; caixa = quem lança pontos)."""
+    """Conta de acesso. Papéis:
+    superadmin = ADM geral, dono do sistema (cadastra/desativa lojas);
+    admin = dono/ADM de uma loja; caixa = quem lança pontos na loja."""
     __tablename__ = "users"
     id: Mapped[int] = mapped_column(primary_key=True)
     username: Mapped[str] = mapped_column(EncryptedText)
     username_hash: Mapped[str | None] = mapped_column(
         String(64), unique=True, index=True, nullable=True)
     password_hash: Mapped[str] = mapped_column(String(255))
-    role: Mapped[str] = mapped_column(String(20), default="caixa")  # admin|caixa
+    role: Mapped[str] = mapped_column(
+        String(20), default="caixa")  # superadmin|admin|caixa
     business_id: Mapped[int | None] = mapped_column(
         ForeignKey("businesses.id"), nullable=True)
     active: Mapped[bool] = mapped_column(Boolean, default=True)

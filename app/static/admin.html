@@ -31,6 +31,29 @@
   <div id="alertsList"><p class="sub">Nenhum alerta no momento.</p></div>
 </section>
 
+<section class="card hidden" id="superCard">
+  <h2>🏪 ADM geral — suas lojas <small>(só você, dono do sistema)</small></h2>
+  <p class="sub">Cada loja é separada: nome, prêmio, regras, design, clientes e pontos próprios. Cadastre uma loja nova e entregue os links para o cliente.</p>
+  <div class="table-wrap" style="margin:12px 0"><table>
+    <thead><tr><th>Loja</th><th>Endereço de cadastro</th><th>Prêmio</th><th>Meta</th><th>Clientes</th><th>Situação</th><th>Ações</th></tr></thead>
+    <tbody id="superBusinesses"></tbody>
+  </table></div>
+  <h2 style="margin-top:18px">➕ Cadastrar loja nova</h2>
+  <form id="superBusinessForm" style="margin-top:12px">
+    <label class="grow">Nome da loja<input name="name" required placeholder="Ex.: Pizzaria do Zé"></label>
+    <label class="grow">Endereço (slug)<input name="slug" placeholder="pizzaria-do-ze"></label>
+    <label class="grow">Prêmio<input name="reward_label" required placeholder="uma pizza grátis"></label>
+    <label>Meta de pontos<input name="goal_points" type="number" min="1" value="10" required></label>
+    <label>Pontos por compra<input name="points_per_purchase" type="number" min="1" value="1" required></label>
+    <label>Pontos de boas-vindas<input name="welcome_points" type="number" min="0" value="1" required></label>
+    <label class="grow">Usuário do ADM da loja<input name="admin_username" required minlength="3" autocomplete="off" placeholder="Ex.: pizzariaze"></label>
+    <label class="grow">Senha do ADM da loja<input name="admin_password" type="password" required minlength="8" autocomplete="new-password" placeholder="Mínimo 8 caracteres"></label>
+    <button class="primary">Criar loja</button>
+  </form>
+  <p class="sub">A senha é só para entregar ao dono da loja: ela fica guardada com segurança e não aparece de novo em nenhuma tela.</p>
+  <div id="superCreated"></div>
+</section>
+
 <div class="grid-2">
   <section class="card">
     <h2>➕ Lançar pontos da compra</h2>
@@ -143,7 +166,7 @@ function renderCustomers(q=""){
     <td><div class="btn-row">
       <button data-action="add" data-code="${esc(c.card_code)}">+1 ponto</button>
       <button data-action="redeem" data-code="${esc(c.card_code)}">Resgatar</button>
-      ${me&&me.role==="admin"?`<button data-action="edit" data-code="${esc(c.card_code)}">✏️ Editar dados</button>`:""}
+      ${me&&(me.role==="admin"||me.role==="superadmin")?`<button data-action="edit" data-code="${esc(c.card_code)}">✏️ Editar dados</button>`:""}
       ${c.pending_edit_request?'<span class="ok">⏳ aguardando autorização do cliente</span>':""}
     </div></td></tr>`).join("")||'<tr><td colspan="6" class="center">Nenhum cliente ainda. Mostre o QR do caixa!</td></tr>';
 }
@@ -167,7 +190,8 @@ async function refresh(){
       fill("#locationForm",["latitude","longitude","max_distance_m","relevant_text"]);
       updateDesignPreview();
     }
-    if(me.role==="admin"){
+    if(me.role==="superadmin")await renderSuperBusinesses();
+    if(me.role==="admin"||me.role==="superadmin"){
       const alerts=await api("/api/alerts");
       $("#alertsList").innerHTML=alerts.map(a=>`<div class="alert-item">
         <span>⭐ <strong>${esc(a.name)}</strong> · ${esc(a.phone)} está a
@@ -181,6 +205,61 @@ async function refresh(){
       `Google Wallet: ${health.google_wallet_ready?"✅ ativa":"⏳ aguardando emissor"}`;
   }catch(e){showMsg(e.message,false)}
 }
+function slugify(text){
+  return text.normalize("NFD").replace(/[\u0300-\u036f]/g,"")
+    .toLowerCase().replace(/[^a-z0-9]+/g,"-").replace(/^-+|-+$/g,"").slice(0,60);
+}
+async function renderSuperBusinesses(){
+  const rows=await api("/api/super/businesses");
+  $("#superBusinesses").innerHTML=rows.map(b=>`<tr>
+    <td><strong>${esc(b.name)}</strong></td>
+    <td><a href="${esc(b.signup_url)}" target="_blank" rel="noopener">/loja/${esc(b.slug)}</a></td>
+    <td>${esc(b.reward_label)}</td><td>${b.goal_points}</td>
+    <td>${b.customers}</td>
+    <td>${b.active?'<span class="ok">Ativa</span>':'<span class="bad">Desativada</span>'}</td>
+    <td><div class="btn-row">
+      <button data-super-toggle="${b.id}" data-active="${b.active?"0":"1"}">${b.active?"Desativar":"Reativar"}</button>
+    </div></td></tr>`).join("")
+    ||'<tr><td colspan="7" class="center">Nenhuma loja ainda.</td></tr>';
+}
+$("#superBusinessForm").addEventListener("input",ev=>{
+  const f=ev.target.form;
+  if(ev.target.name==="name"&&!f.slug.dataset.touched)
+    f.slug.value=slugify(ev.target.value);
+  if(ev.target.name==="slug")f.slug.dataset.touched="1";
+});
+$("#superBusinessForm").addEventListener("submit",async ev=>{
+  ev.preventDefault();
+  const body=Object.fromEntries(new FormData(ev.target));
+  for(const k of ["goal_points","points_per_purchase","welcome_points"])
+    body[k]=Number(body[k]);
+  body.slug=slugify(body.slug||body.name);
+  try{
+    const created=await api("/api/super/businesses",
+      {method:"POST",body:JSON.stringify(body)});
+    ev.target.reset();delete ev.target.slug.dataset.touched;
+    $("#superCreated").innerHTML=`<div class="alert-item"><span>
+      ✅ Loja <strong>${esc(created.name)}</strong> criada!
+      Entregue para o dono da loja:<br>
+      Cadastro de clientes: <a href="${esc(created.signup_url)}" target="_blank" rel="noopener">${esc(created.signup_url)}</a><br>
+      Painel da loja: <a href="${esc(created.admin_url)}" target="_blank" rel="noopener">${esc(created.admin_url)}</a>
+      (usuário <strong>${esc(created.admin_username)}</strong> e a senha que você acabou de definir)</span></div>`;
+    showMsg("Loja criada. 🏪 Entregue os links para o cliente.");
+    refresh();
+  }catch(e){showMsg(e.message,false)}
+});
+document.addEventListener("click",async ev=>{
+  const toggle=ev.target.closest("[data-super-toggle]");
+  if(!toggle)return;
+  const active=toggle.dataset.active==="1";
+  if(!active&&!confirm("Desativar esta loja? O cadastro de clientes novos e o login da equipe dela param até você reativar. Nada é apagado."))return;
+  try{
+    await api(`/api/super/businesses/${toggle.dataset.superToggle}/active`,
+      {method:"PATCH",body:JSON.stringify({active})});
+    showMsg(active?"Loja reativada. ✅":"Loja desativada. ⏸");
+    refresh();
+  }catch(e){showMsg(e.message,false)}
+});
 async function launch(code,points){
   const d=await api("/api/points/add",{method:"POST",body:JSON.stringify({card_code:code,points:points||null})});
   $("#pointsResult").innerHTML=`<p class="ok">✅ ${esc(d.name)} agora tem ${d.points}/${d.goal_points} pontos. ${esc(d.progress)}</p>`;
@@ -292,9 +371,11 @@ $("#search").addEventListener("input",e=>renderCustomers(e.target.value.trim().t
 $("#refreshBtn").addEventListener("click",()=>{refresh();toast("Atualizado. ↻")});
 (async()=>{if(!getToken()){location.href="/";return}
   try{me=await api("/api/auth/me")}catch{setToken("");location.href="/";return}
-  $("#who").textContent=`${me.username} · ${me.role==="admin"?"Dono/ADM":"Caixa"}`;
-  if(me.role==="admin")["#settingsCard","#designCard","#locationCard","#alertsCard"]
+  $("#who").textContent=`${me.username} · ${me.role==="superadmin"?"ADM geral (dono do sistema)":me.role==="admin"?"Dono/ADM da loja":"Caixa"}`;
+  if(me.role==="admin"||me.role==="superadmin")
+    ["#settingsCard","#designCard","#locationCard","#alertsCard"]
     .forEach(id=>$(id).classList.remove("hidden"));
+  if(me.role==="superadmin")$("#superCard").classList.remove("hidden");
   const clienteParam=new URLSearchParams(location.search).get("cliente");
   if(clienteParam){
     const code=extractCardCode(clienteParam);

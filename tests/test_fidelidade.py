@@ -386,3 +386,218 @@ def test_alert_when_customer_is_two_points_from_reward(client):
     assert result["admin_alert_created"] is True
     alerts = client.get("/api/alerts", headers=admin).json()
     assert len(alerts) == 1 and alerts[0]["id"] != alert_id
+
+
+def create_store(client, super_headers, name="Pizzaria do Zé",
+                 slug="pizzaria-do-ze", admin_username="pizzariaze",
+                 admin_password="pizza12345", **overrides):
+    body = {"name": name, "slug": slug, "reward_label": "uma pizza grátis",
+            "goal_points": 8, "points_per_purchase": 1,
+            "welcome_points": 1, "admin_username": admin_username,
+            "admin_password": admin_password}
+    body.update(overrides)
+    return client.post("/api/super/businesses", headers=super_headers,
+                       json=body)
+
+
+def test_eduardo_vira_adm_geral_sem_trocar_senha(client, tmp_path):
+    # Login de sempre (ADMIN_USERNAME/ADMIN_PASSWORD) continua igual,
+    # mas o papel vira ADM geral automaticamente na subida.
+    response = client.post("/api/auth/login", json={
+        "username": "admin", "password": "admin12345"})
+    assert response.status_code == 200
+    assert response.json()["role"] == "superadmin"
+    assert response.json()["is_super_admin"] is True
+    headers = {"Authorization": f"Bearer {response.json()['token']}"}
+    me = client.get("/api/auth/me", headers=headers).json()
+    assert me["role"] == "superadmin"
+    # A tela geral está no painel.
+    page = client.get("/admin").text
+    assert "ADM geral" in page and "Cadastrar loja nova" in page
+    # Reiniciar não desfaz a promoção nem quebra o login.
+    client2 = TestClient(create_app(make_settings(tmp_path)))
+    assert login(client2)
+    me2 = client2.get("/api/auth/me", headers=login(client2)).json()
+    assert me2["role"] == "superadmin"
+
+
+def test_banco_antigo_promove_admin_existente(tmp_path):
+    # Simula o banco que já está no Render: usuário "admin" com papel
+    # antigo "admin" e uma loja já configurada. Na subida do código
+    # novo ele vira ADM geral, com a mesma senha e a loja intacta.
+    import sqlite3 as _sqlite3
+    from app.crypto import configure_crypto
+    from app.security import hash_password as _hash
+    configure_crypto("segredo-de-teste-bem-longo-para-jwt")
+    from app.crypto import EncryptedText  # noqa: F401  (garante import)
+    client = TestClient(create_app(make_settings(tmp_path)))
+    signup(client)
+    raw = _sqlite3.connect(tmp_path / "fidelidade.db")
+    raw.execute("UPDATE users SET role='admin'")
+    raw.execute("UPDATE businesses SET name='PASTEL DO CAMISOLA'")
+    raw.commit(); raw.close()
+    client2 = TestClient(create_app(make_settings(tmp_path)))
+    headers = login(client2)  # mesma senha de sempre
+    assert client2.get("/api/auth/me", headers=headers).json()["role"] \
+        == "superadmin"
+    stores = client2.get("/api/super/businesses", headers=headers).json()
+    assert stores[0]["name"] == "PASTEL DO CAMISOLA"
+    assert stores[0]["customers"] == 1
+
+
+def test_so_adm_geral_cria_loja_e_loja_nasce_com_adm_proprio(client):
+    super_admin = login(client)
+    created = create_store(client, super_admin)
+    assert created.status_code == 201, created.text
+    store = created.json()
+    assert store["slug"] == "pizzaria-do-ze"
+    assert store["signup_url"].endswith("/loja/pizzaria-do-ze")
+    assert store["admin_url"].endswith("/admin")
+    assert store["admin_username"] == "pizzariaze"
+    assert "admin_password" not in store  # senha nunca volta na tela
+
+    # ADM da loja nova loga e só vê a loja dele.
+    store_admin = login(client, "pizzariaze", "pizza12345")
+    me = client.get("/api/auth/me", headers=store_admin).json()
+    assert me["role"] == "admin" and me["business_id"] == store["id"]
+    visible = client.get("/api/businesses", headers=store_admin).json()
+    assert [b["slug"] for b in visible] == ["pizzaria-do-ze"]
+
+    # ADM de loja e caixa não criam loja nem acessam a tela geral.
+    assert create_store(client, store_admin, name="Outra",
+                        slug="outra", admin_username="outraadm"
+                        ).status_code == 403
+    assert client.post("/api/businesses", headers=store_admin,
+                       json={"name": "Outra"}).status_code == 403
+    assert client.get("/api/super/businesses",
+                      headers=store_admin).status_code == 403
+    client.post("/api/users", headers=store_admin, json={
+        "username": "caixapizza", "password": "caixa12345",
+        "role": "caixa"})
+    caixa = login(client, "caixapizza", "caixa12345")
+    assert client.get("/api/super/businesses",
+                      headers=caixa).status_code == 403
+    # Caixa criado pelo ADM da loja nasce na loja dele.
+    assert client.get("/api/auth/me", headers=caixa).json()["business_id"] \
+        == store["id"]
+    # ADM de loja não cria outro ADM nem usuário para outra loja.
+    assert client.post("/api/users", headers=store_admin, json={
+        "username": "novoadm", "password": "novoadm123",
+        "role": "admin"}).status_code == 403
+
+    # Slug e usuário repetidos são recusados com explicação.
+    assert create_store(client, super_admin).status_code == 409
+    assert create_store(client, super_admin, slug="outra-loja"
+                        ).status_code == 409
+
+
+def test_cliente_se_cadastra_na_loja_nova_e_isolamento(client):
+    super_admin = login(client)
+    demo_card = signup(client)  # cliente da loja de demonstração
+    store = create_store(client, super_admin).json()
+    store_admin = login(client, "pizzariaze", "pizza12345")
+
+    # Cliente se cadastra na loja nova pelo slug, com aceite LGPD.
+    response = client.post("/api/public/businesses/pizzaria-do-ze/signup",
+                           json={"name": "Maria Pizza",
+                                 "phone": "(71) 96666-3333",
+                                 "accept_terms": True})
+    assert response.status_code == 201, response.text
+    pizza_card = response.json()
+    assert pizza_card["business"]["name"] == "Pizzaria do Zé"
+    assert pizza_card["customer"]["points"] == 1
+    pizza_code = pizza_card["customer"]["card_code"]
+    demo_code = demo_card["customer"]["card_code"]
+
+    # Cada ADM só vê os clientes da própria loja.
+    pizza_customers = client.get("/api/customers",
+                                 headers=store_admin).json()
+    assert [c["name"] for c in pizza_customers] == ["Maria Pizza"]
+    demo_admin_customers = client.get("/api/customers",
+                                      headers=super_admin).json()
+    assert {c["name"] for c in demo_admin_customers} == \
+        {"Ana Souza", "Maria Pizza"}  # ADM geral enxerga tudo
+
+    # ADM da pizzaria não lança ponto nem resgata cartão da outra loja.
+    assert client.post("/api/points/add", headers=store_admin,
+                       json={"card_code": demo_code}).status_code == 403
+    assert client.post("/api/points/redeem", headers=store_admin,
+                       json={"card_code": demo_code}).status_code == 403
+    # Nem propõe edição de cliente da outra loja.
+    assert client.post(f"/api/customers/{demo_code}/edit-request",
+                       headers=store_admin,
+                       json={"name": "Invadida"}).status_code == 403
+    # Nem altera regras/design/localização da outra loja.
+    demo_business = [b for b in client.get(
+        "/api/businesses", headers=super_admin).json()
+        if b["slug"] == "acai-do-cais"][0]
+    assert client.patch(f"/api/businesses/{demo_business['id']}",
+                        headers=store_admin,
+                        json={**demo_business, "name": "Invadida"}
+                        ).status_code == 403
+    # Nem pega o QR do caixa da outra loja.
+    assert client.get("/api/businesses/acai-do-cais/register-qr",
+                      headers=store_admin).status_code == 403
+    # Resumo do ADM da loja só conta a loja dele.
+    summary = client.get("/api/reports/summary",
+                         headers=store_admin).json()
+    assert summary["customers"] == 1
+
+    # Na própria loja funciona: lança ponto até faltar 2 (meta 8) e o
+    # alerta aparece só para o ADM dela (e para o ADM geral).
+    result = client.post("/api/points/add", headers=store_admin,
+                         json={"card_code": pizza_code,
+                               "points": 5}).json()
+    assert result["points"] == 6 and result["near_reward"] is True
+    alerts = client.get("/api/alerts", headers=store_admin).json()
+    assert len(alerts) == 1 and alerts[0]["name"] == "Maria Pizza"
+    assert alerts[0]["phone"] == "(71) 96666-3333"
+    # ADM geral configura qualquer loja (regras/design/localização).
+    assert client.patch(f"/api/businesses/{store['id']}",
+                        headers=super_admin,
+                        json={**store, "background_color": "#7c2d12",
+                              "latitude": -12.97, "longitude": -38.50}
+                        ).status_code == 200
+
+
+def test_desativar_loja_bloqueia_cadastro_e_login_sem_apagar(client):
+    super_admin = login(client)
+    store = create_store(client, super_admin).json()
+    store_admin = login(client, "pizzariaze", "pizza12345")
+    client.post("/api/public/businesses/pizzaria-do-ze/signup",
+                json={"name": "Maria Pizza", "phone": "(71) 96666-3333",
+                      "accept_terms": True})
+
+    # ADM de loja não desativa a própria loja; só o ADM geral.
+    assert client.patch(f"/api/super/businesses/{store['id']}/active",
+                        headers=store_admin,
+                        json={"active": False}).status_code == 403
+    deactivated = client.patch(
+        f"/api/super/businesses/{store['id']}/active",
+        headers=super_admin, json={"active": False})
+    assert deactivated.status_code == 200
+    assert deactivated.json()["active"] is False
+
+    # Cadastro novo bloqueado e equipe sem login (nem token antigo).
+    assert client.post("/api/public/businesses/pizzaria-do-ze/signup",
+                       json={"name": "João", "phone": "(71) 95555-4444",
+                             "accept_terms": True}).status_code == 404
+    assert client.get("/api/public/businesses/pizzaria-do-ze"
+                      ).status_code == 404
+    assert client.post("/api/auth/login", json={
+        "username": "pizzariaze", "password": "pizza12345"}
+        ).status_code == 403
+    assert client.get("/api/customers",
+                      headers=store_admin).status_code == 403
+    # ADM geral continua entrando e nada foi apagado.
+    stores = client.get("/api/super/businesses",
+                        headers=super_admin).json()
+    pizza = [b for b in stores if b["slug"] == "pizzaria-do-ze"][0]
+    assert pizza["active"] is False and pizza["customers"] == 1
+
+    # Reativar devolve cadastro e login, com os dados intactos.
+    client.patch(f"/api/super/businesses/{store['id']}/active",
+                 headers=super_admin, json={"active": True})
+    store_admin = login(client, "pizzariaze", "pizza12345")
+    customers = client.get("/api/customers", headers=store_admin).json()
+    assert [c["name"] for c in customers] == ["Maria Pizza"]

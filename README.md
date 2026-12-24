@@ -35,6 +35,29 @@ mostrando quantos pontos faltam para o prêmio.
 9. **LGPD no cadastro** — o cliente lê o aviso de privacidade e os
    termos de responsabilidade e precisa aceitar para criar o cartão;
    o aceite fica registrado com data/hora e versão do texto.
+10. **ADM geral (dono do sistema)** — cadastra lojas novas pelo
+    painel, cada uma separada (nome, prêmio, regras, design,
+    localização, clientes e pontos próprios, endereço
+    `/loja/<slug>` próprio), já criando o usuário ADM daquela loja.
+    Também pode desativar/reativar uma loja sem apagar nada.
+
+## Papéis: ADM geral, ADM da loja e caixa
+
+- **ADM geral** (dono do sistema): vê a seção **🏪 ADM geral — suas
+  lojas** no painel, cadastra lojas novas com o ADM de cada uma,
+  ativa/desativa lojas e pode configurar qualquer loja. É o usuário
+  de `ADMIN_USERNAME` (ou de `SUPER_ADMIN_USERNAME`, se você definir):
+  na subida do sistema ele é promovido automaticamente, **sem trocar
+  a senha e sem passo manual** — o login continua o mesmo.
+- **ADM da loja** (dono da loja cliente): regras, design, localização,
+  alertas, edição de dados com autorização e criação de caixas —
+  **somente da própria loja**. Não vê nem altera clientes, pontos,
+  design, localização ou alertas de outra loja.
+- **Caixa**: só lança pontos e resgata prêmio na própria loja.
+
+Loja **desativada** pelo ADM geral não aceita cadastro novo e a
+equipe dela perde o login até ser reativada; clientes e pontos ficam
+guardados.
 
 ## Rodar agora (demonstração)
 
@@ -132,7 +155,10 @@ pytest -q
 Cobrem: cadastro pelo QR, pontos, resgate, persistência após
 reiniciar, banco cifrado, `.pkpass` assinado com localização e
 pontos, registro/atualização do passe no protocolo da Apple, link do
-Google Wallet, botões da carteira e design/localização só do ADM.
+Google Wallet, botões da carteira, design/localização só do ADM,
+QR do cliente, edição com autorização, alerta a 2 pontos, LGPD,
+promoção do ADM geral sem trocar a senha, cadastro de loja nova com
+ADM próprio, isolamento entre lojas e desativação de loja.
 
 ## Estrutura
 

@@ -49,6 +49,13 @@ class Settings:
         "ADMIN_USERNAME", "admin"))
     admin_password: str = field(default_factory=lambda: os.getenv(
         "ADMIN_PASSWORD", ""))
+    # ADM geral (dono do sistema, cadastra as lojas). Por padrão é o
+    # mesmo usuário de ADMIN_USERNAME: na subida, esse usuário é
+    # promovido a ADM geral automaticamente, sem passo manual e sem
+    # trocar a senha. Só defina SUPER_ADMIN_USERNAME se quiser que o
+    # dono do sistema seja outro usuário já existente.
+    super_admin_username: str = field(default_factory=lambda: os.getenv(
+        "SUPER_ADMIN_USERNAME", ""))
     public_base_url: str = field(default_factory=lambda: os.getenv(
         "PUBLIC_BASE_URL", "").rstrip("/"))
 

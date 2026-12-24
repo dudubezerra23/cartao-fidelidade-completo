@@ -47,6 +47,18 @@ class BusinessIn(BaseModel):
     logo_text: str | None = None
     strip_symbol: str = "★"
     max_distance_m: int = Field(default=200, ge=10, le=5000)
+    # None = não mexer (formulários antigos não enviam este campo).
+    active: bool | None = None
+
+
+class SuperBusinessIn(BusinessIn):
+    """Cadastro de loja nova pelo ADM geral, já com o ADM da loja."""
+    admin_username: str = Field(min_length=3, max_length=60)
+    admin_password: str = Field(min_length=8, max_length=200)
+
+
+class ActiveIn(BaseModel):
+    active: bool
 
 
 class SignupIn(BaseModel):
@@ -84,8 +96,11 @@ class UserIn(BaseModel):
 
 
 def _slugify(text: str) -> str:
-    slug = re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
-    return slug or "loja"
+    import unicodedata
+    plain = unicodedata.normalize("NFKD", text).encode(
+        "ascii", "ignore").decode()
+    slug = re.sub(r"[^a-z0-9]+", "-", plain.lower()).strip("-")
+    return slug[:60].strip("-") or "loja"
 
 
 def _iso(value) -> str | None:
@@ -181,9 +196,27 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             business = db.scalar(select(Business).order_by(Business.id))
             db.add(User(username=settings.admin_username,
                         password_hash=hash_password(settings.admin_password),
-                        role="admin",
+                        role="superadmin",
                         business_id=business.id if business else None))
             db.commit()
+        # ADM geral (dono do sistema): o usuário de SUPER_ADMIN_USERNAME
+        # (ou, por padrão, o de ADMIN_USERNAME) é promovido na subida.
+        # É assim que quem já usa o sistema vira ADM geral sem trocar
+        # senha e sem passo manual no Render: o login continua o mesmo,
+        # só ganha a tela de cadastrar lojas. Usuários de loja criados
+        # pela tela geral têm outros nomes e nunca são promovidos.
+        owner_username = (settings.super_admin_username
+                          or settings.admin_username).strip()
+        if owner_username:
+            owner = db.scalar(select(User).where(
+                User.username_hash == blind_index(owner_username,
+                                                  "username")))
+            if owner is not None and owner.role != "superadmin":
+                owner.role = "superadmin"
+                db.add(AuditLog(actor="sistema",
+                                action="promoveu_adm_geral",
+                                detail=owner.username))
+                db.commit()
 
     def get_db():
         with session_factory() as db:
@@ -200,12 +233,38 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         user = db.get(User, int(payload["sub"]))
         if user is None or not user.active:
             raise HTTPException(401, "usuário inativo")
+        # Loja desativada pelo ADM geral: a equipe dela perde o acesso
+        # na hora, mesmo com token válido. O ADM geral nunca é barrado.
+        if user.role != "superadmin" and user.business_id:
+            business = db.get(Business, user.business_id)
+            if business is not None and not business.active:
+                raise HTTPException(
+                    403, "esta loja foi desativada pelo administrador "
+                         "do sistema")
         return user
 
+    def is_super(user: User) -> bool:
+        return user.role == "superadmin"
+
     def require_admin(user: User = Depends(current_user)) -> User:
-        if user.role != "admin":
+        """ADM da loja ou ADM geral (configurações da loja)."""
+        if user.role not in {"admin", "superadmin"}:
             raise HTTPException(403, "somente o dono/ADM faz isso")
         return user
+
+    def require_superadmin(user: User = Depends(current_user)) -> User:
+        if user.role != "superadmin":
+            raise HTTPException(
+                403, "somente o ADM geral (dono do sistema) faz isso")
+        return user
+
+    def ensure_business_access(user: User, business_id: int) -> None:
+        """Isolamento entre lojas: fora o ADM geral, cada usuário só
+        enxerga e altera a própria loja."""
+        if is_super(user):
+            return
+        if not user.business_id or user.business_id != business_id:
+            raise HTTPException(403, "isso é de outra loja")
 
     def audit(db, actor, action, detail=None):
         db.add(AuditLog(actor=actor, action=action, detail=detail))
@@ -331,14 +390,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if user is None or not user.active or \
                 not verify_password(data.password, user.password_hash):
             raise HTTPException(401, "usuário ou senha incorretos")
+        if user.role != "superadmin" and user.business_id:
+            business = db.get(Business, user.business_id)
+            if business is not None and not business.active:
+                raise HTTPException(
+                    403, "esta loja foi desativada pelo administrador "
+                         "do sistema")
         return {"token": create_token(user.id, user.username, user.role,
                                       user.business_id, settings.secret_key),
                 "username": user.username, "role": user.role,
+                "is_super_admin": user.role == "superadmin",
                 "business_id": user.business_id}
 
     @app.get("/api/auth/me")
     def me(user: User = Depends(current_user)):
         return {"id": user.id, "username": user.username, "role": user.role,
+                "is_super_admin": user.role == "superadmin",
                 "business_id": user.business_id}
 
     @app.post("/api/users", status_code=201)
@@ -346,46 +413,145 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     admin: User = Depends(require_admin)):
         if data.role not in {"admin", "caixa"}:
             raise HTTPException(422, "role deve ser admin ou caixa")
+        username = data.username.strip()
+        if len(username) < 3:
+            raise HTTPException(422, "usuário precisa de ao menos 3 letras")
+        if is_super(admin):
+            business_id = data.business_id or admin.business_id
+        else:
+            # ADM de loja só cria caixa, e só da própria loja.
+            if data.role != "caixa":
+                raise HTTPException(
+                    403, "o ADM da loja só cria usuário de caixa; "
+                         "ADM de loja quem cria é o ADM geral")
+            business_id = admin.business_id
+        if not business_id or db.get(Business, business_id) is None:
+            raise HTTPException(422, "loja não encontrada para o usuário")
         if db.scalar(select(User).where(
-                User.username_hash == blind_index(data.username, "username"))):
+                User.username_hash == blind_index(username, "username"))):
             raise HTTPException(409, "usuário já existe")
-        user = User(username=data.username,
+        user = User(username=username,
                     password_hash=hash_password(data.password),
-                    role=data.role,
-                    business_id=data.business_id or admin.business_id)
+                    role=data.role, business_id=business_id)
         db.add(user)
-        audit(db, admin.username, "criar_usuario", data.username)
+        audit(db, admin.username, "criar_usuario", username)
         db.commit()
-        return {"id": user.id, "username": user.username, "role": user.role}
+        return {"id": user.id, "username": user.username, "role": user.role,
+                "business_id": user.business_id}
+
+    def business_payload(b: Business) -> dict:
+        return {"id": b.id, "slug": b.slug, "name": b.name,
+                "reward_label": b.reward_label, "goal_points": b.goal_points,
+                "points_per_purchase": b.points_per_purchase,
+                "welcome_points": b.welcome_points,
+                "background_color": b.background_color,
+                "latitude": b.latitude, "longitude": b.longitude,
+                "relevant_text": b.relevant_text,
+                "foreground_color": b.foreground_color,
+                "label_color": b.label_color,
+                "logo_text": b.logo_text, "strip_symbol": b.strip_symbol,
+                "max_distance_m": b.max_distance_m, "active": b.active}
 
     @app.get("/api/businesses")
     def list_businesses(db: Session = Depends(get_db),
                         user: User = Depends(current_user)):
-        rows = db.scalars(select(Business).order_by(Business.name)).all()
-        return [{"id": b.id, "slug": b.slug, "name": b.name,
-                 "reward_label": b.reward_label, "goal_points": b.goal_points,
-                 "points_per_purchase": b.points_per_purchase,
-                 "welcome_points": b.welcome_points,
-                 "background_color": b.background_color,
-                 "latitude": b.latitude, "longitude": b.longitude,
-                 "relevant_text": b.relevant_text,
-                 "foreground_color": b.foreground_color,
-                 "label_color": b.label_color,
-                 "logo_text": b.logo_text, "strip_symbol": b.strip_symbol,
-                 "max_distance_m": b.max_distance_m, "active": b.active}
-                for b in rows]
+        query = select(Business).order_by(Business.name)
+        if not is_super(user):
+            # Equipe de loja só enxerga a própria loja.
+            query = query.where(Business.id == user.business_id)
+        return [business_payload(b) for b in db.scalars(query).all()]
 
     @app.post("/api/businesses", status_code=201)
     def create_business(data: BusinessIn, db: Session = Depends(get_db),
-                        admin: User = Depends(require_admin)):
+                        admin: User = Depends(require_superadmin)):
         slug = _slugify(data.slug or data.name)
         if db.scalar(select(Business).where(Business.slug == slug)):
             raise HTTPException(409, "já existe loja com esse endereço (slug)")
-        business = Business(**{**data.model_dump(), "slug": slug})
+        fields = data.model_dump()
+        if fields.get("active") is None:
+            fields["active"] = True
+        business = Business(**{**fields, "slug": slug})
         db.add(business)
         audit(db, admin.username, "criar_loja", business.name)
         db.commit()
         return {"id": business.id, "slug": business.slug, "name": business.name}
+
+    # ---------- ADM geral: cadastrar e gerenciar as lojas ----------
+    @app.get("/api/super/businesses")
+    def super_list_businesses(request: Request,
+                              db: Session = Depends(get_db),
+                              admin: User = Depends(require_superadmin)):
+        rows = db.scalars(select(Business).order_by(Business.name)).all()
+        result = []
+        for b in rows:
+            result.append({**business_payload(b),
+                           "customers": db.scalar(select(
+                               func.count(Customer.id)).where(
+                               Customer.business_id == b.id)) or 0,
+                           "team": db.scalar(select(
+                               func.count(User.id)).where(
+                               User.business_id == b.id)) or 0,
+                           "signup_url": f"{base_url(request)}/loja/{b.slug}",
+                           "admin_url": f"{base_url(request)}/admin"})
+        return result
+
+    @app.post("/api/super/businesses", status_code=201)
+    def super_create_business(data: SuperBusinessIn, request: Request,
+                              db: Session = Depends(get_db),
+                              admin: User = Depends(require_superadmin)):
+        """Cria a loja e o usuário ADM dela de uma vez. A senha é
+        definida aqui pelo ADM geral, guardada só como hash e nunca
+        aparece de novo em nenhuma tela."""
+        name = data.name.strip()
+        if not name:
+            raise HTTPException(422, "informe o nome da loja")
+        slug = _slugify(data.slug or name)
+        if db.scalar(select(Business).where(Business.slug == slug)):
+            raise HTTPException(
+                409, f"já existe loja com o endereço /loja/{slug}; "
+                     "escolha outro endereço")
+        admin_username = data.admin_username.strip()
+        if db.scalar(select(User).where(
+                User.username_hash == blind_index(admin_username,
+                                                  "username"))):
+            raise HTTPException(
+                409, "já existe usuário com esse nome; escolha outro "
+                     "usuário para o ADM da loja")
+        fields = data.model_dump(exclude={"admin_username",
+                                          "admin_password"})
+        fields["name"] = name
+        if fields.get("active") is None:
+            fields["active"] = True
+        business = Business(**{**fields, "slug": slug})
+        db.add(business)
+        db.flush()
+        store_admin = User(username=admin_username,
+                           password_hash=hash_password(data.admin_password),
+                           role="admin", business_id=business.id)
+        db.add(store_admin)
+        audit(db, admin.username, "criar_loja_com_adm",
+              f"{business.name} ({business.slug})")
+        db.commit()
+        return {**business_payload(business), "customers": 0,
+                "admin_username": store_admin.username,
+                "signup_url": f"{base_url(request)}/loja/{business.slug}",
+                "admin_url": f"{base_url(request)}/admin"}
+
+    @app.patch("/api/super/businesses/{business_id}/active")
+    def super_set_business_active(business_id: int, data: ActiveIn,
+                                  db: Session = Depends(get_db),
+                                  admin: User = Depends(require_superadmin)):
+        """Desativar não apaga nada: bloqueia cadastro novo e o login
+        da equipe da loja até o ADM geral reativar."""
+        business = db.get(Business, business_id)
+        if business is None:
+            raise HTTPException(404, "loja não encontrada")
+        business.active = data.active
+        audit(db, admin.username,
+              "ativar_loja" if data.active else "desativar_loja",
+              business.name)
+        db.commit()
+        return business_payload(business)
 
     @app.patch("/api/businesses/{business_id}")
     def update_business(business_id: int, data: BusinessIn,
@@ -394,7 +560,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         business = db.get(Business, business_id)
         if business is None:
             raise HTTPException(404, "loja não encontrada")
+        ensure_business_access(admin, business.id)
+        if data.active is not None and not is_super(admin):
+            raise HTTPException(
+                403, "ativar/desativar loja é só com o ADM geral")
         for field_name, value in data.model_dump(exclude={"slug"}).items():
+            if field_name == "active" and value is None:
+                continue
             setattr(business, field_name, value)
         # Se a meta mudou, quem ficou a 2 pontos do prêmio gera alerta.
         db.flush()
@@ -412,6 +584,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     user: User = Depends(current_user)):
         """QR para imprimir e deixar no caixa (cliente lê e se cadastra)."""
         business = business_or_404(db, slug)
+        ensure_business_access(user, business.id)
         url = f"{base_url(request)}/loja/{business.slug}"
         image = qrcode.make(url)
         buffer = io.BytesIO()
@@ -594,9 +767,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # ---------- operação da loja: pontos e resgate ----------
     def apply_points(db, user, customer, delta, kind, detail=None):
         business = db.get(Business, customer.business_id)
-        if user.business_id and user.business_id != business.id \
-                and user.role != "admin":
-            raise HTTPException(403, "cartão de outra loja")
+        ensure_business_access(user, business.id)
+        if not business.active:
+            raise HTTPException(403, "esta loja está desativada")
         new_balance = customer.points + delta
         if new_balance < 0:
             raise HTTPException(422, "pontos insuficientes para resgatar")
@@ -624,6 +797,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def add_points(data: PointsIn, db: Session = Depends(get_db),
                    user: User = Depends(current_user)):
         customer = customer_or_404(db, data.card_code)
+        ensure_business_access(user, customer.business_id)
         business = db.get(Business, customer.business_id)
         points = data.points or business.points_per_purchase
         if points <= 0:
@@ -634,6 +808,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def redeem(data: RedeemIn, db: Session = Depends(get_db),
                user: User = Depends(current_user)):
         customer = customer_or_404(db, data.card_code)
+        ensure_business_access(user, customer.business_id)
         business = db.get(Business, customer.business_id)
         if customer.points < business.goal_points:
             raise HTTPException(
@@ -646,12 +821,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def list_customers(q: str = "", db: Session = Depends(get_db),
                        user: User = Depends(current_user)):
         query = select(Customer).order_by(Customer.updated_at.desc())
-        if user.business_id and user.role != "admin":
+        if not is_super(user):
             query = query.where(Customer.business_id == user.business_id)
         rows = db.scalars(query.limit(500)).all()
-        pending_edit_ids = set(db.scalars(select(
-            CustomerEditRequest.customer_id).where(
-            CustomerEditRequest.status == "pendente")).all())
+        pending_query = select(CustomerEditRequest.customer_id).where(
+            CustomerEditRequest.status == "pendente")
+        if not is_super(user):
+            pending_query = pending_query.where(
+                CustomerEditRequest.business_id == user.business_id)
+        pending_edit_ids = set(db.scalars(pending_query).all())
         needle = q.strip().lower()
         result = []
         for c in rows:
@@ -680,6 +858,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         """Somente o ADM propõe. Nada muda até o cliente aprovar na
         página do cartão dele."""
         customer = customer_or_404(db, card_code)
+        ensure_business_access(admin, customer.business_id)
         new_name = data.name.strip() if data.name else None
         new_phone = data.phone.strip() if data.phone else None
         if new_name is not None and not new_name:
@@ -718,9 +897,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/edit-requests")
     def list_edit_requests(db: Session = Depends(get_db),
                            admin: User = Depends(require_admin)):
-        rows = db.scalars(select(CustomerEditRequest)
-                          .order_by(CustomerEditRequest.created_at.desc())
-                          .limit(100)).all()
+        query = select(CustomerEditRequest).order_by(
+            CustomerEditRequest.created_at.desc())
+        if not is_super(admin):
+            query = query.where(
+                CustomerEditRequest.business_id == admin.business_id)
+        rows = db.scalars(query.limit(100)).all()
         result = []
         for req in rows:
             customer = db.get(Customer, req.customer_id)
@@ -735,9 +917,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/alerts")
     def list_alerts(db: Session = Depends(get_db),
                     admin: User = Depends(require_admin)):
-        rows = db.scalars(select(AdminAlert).where(
-            AdminAlert.status == "ativa")
-            .order_by(AdminAlert.created_at.desc())).all()
+        query = select(AdminAlert).where(
+            AdminAlert.status == "ativa").order_by(
+            AdminAlert.created_at.desc())
+        if not is_super(admin):
+            query = query.where(AdminAlert.business_id == admin.business_id)
+        rows = db.scalars(query).all()
         result = []
         for alert in rows:
             customer = db.get(Customer, alert.customer_id)
@@ -759,6 +944,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         alert = db.get(AdminAlert, alert_id)
         if alert is None:
             raise HTTPException(404, "alerta não encontrado")
+        ensure_business_access(admin, alert.business_id)
         if alert.status == "ativa":
             alert.status = "dispensada"
             alert.dismissed_at = datetime.now(timezone.utc)
@@ -771,8 +957,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/reports/summary")
     def summary(db: Session = Depends(get_db),
                 user: User = Depends(current_user)):
-        customers = db.scalar(select(func.count(Customer.id))) or 0
-        events = db.scalars(select(PointEvent)).all()
+        customers_query = select(func.count(Customer.id))
+        events_query = select(PointEvent)
+        if not is_super(user):
+            customers_query = customers_query.where(
+                Customer.business_id == user.business_id)
+            events_query = events_query.where(
+                PointEvent.business_id == user.business_id)
+        customers = db.scalar(customers_query) or 0
+        events = db.scalars(events_query).all()
         return {
             "customers": customers,
             "points_issued": sum(e.delta for e in events if e.delta > 0),
