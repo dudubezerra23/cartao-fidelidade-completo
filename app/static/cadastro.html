@@ -10,6 +10,12 @@
 <form id="signupForm" class="stack" style="margin-top:14px">
 <label>Seu nome<input name="name" required autocomplete="name" placeholder="Nome completo"></label>
 <label>WhatsApp<input name="phone" required autocomplete="tel" placeholder="(71) 99999-9999"></label>
+<div>
+<p style="font-weight:700;margin:6px 0">🔒 Aviso de privacidade (LGPD) e termos de responsabilidade</p>
+<div class="terms-box" id="termsBox">Carregando o aviso…</div>
+</div>
+<label class="check-row"><input type="checkbox" id="acceptTerms" required>
+<span>Li e aceito o aviso de privacidade (LGPD) e os termos de responsabilidade acima.</span></label>
 <button class="primary" id="signupBtn" style="justify-content:center;font-size:17px;padding:14px">Criar meu cartão</button></form>
 <p class="msg" id="msg"></p><small>🔒 Seus dados ficam criptografados e são usados só para o programa de fidelidade.</small></section>
 </main><script src="/static/app.js"></script><script>
@@ -19,9 +25,12 @@ $("#storeName").textContent=biz.name;
 $("#storeInfo").textContent=`Junte ${biz.goal_points} pontos e ganhe ${biz.reward_label}. Você já começa com ${biz.welcome_points} ponto(s)!`;
 $("#previewStamps").textContent=stamps(biz.welcome_points,biz.goal_points);
 $("#preview").style.background=`linear-gradient(150deg, ${biz.background_color}, ${biz.background_color}dd)`;
+$("#termsBox").textContent=biz.terms_text||"";
 }catch(e){$("#storeName").textContent="Loja não encontrada";$("#signupBtn").disabled=true}})();
 $("#signupForm").addEventListener("submit",async ev=>{ev.preventDefault();const btn=$("#signupBtn");btn.disabled=true;btn.textContent="Criando…";
-try{const d=await api("/api/public/businesses/"+encodeURIComponent(slug)+"/signup",{method:"POST",body:JSON.stringify(Object.fromEntries(new FormData(ev.target)))});
+if(!$("#acceptTerms").checked){$("#msg").textContent="Para criar o cartão, marque que você leu e aceita o aviso de privacidade (LGPD) e os termos.";$("#msg").className="msg bad";btn.disabled=false;btn.textContent="Criar meu cartão";return}
+try{const body=Object.fromEntries(new FormData(ev.target));body.accept_terms=true;body.terms_version=biz?biz.terms_version:null;
+const d=await api("/api/public/businesses/"+encodeURIComponent(slug)+"/signup",{method:"POST",body:JSON.stringify(body)});
 if(d.auth_token)localStorage.setItem("card_token_"+d.customer.card_code,d.auth_token);
 location.href="/cartao/"+d.customer.card_code;
 }catch(e){$("#msg").textContent=e.message;$("#msg").className="msg bad";btn.disabled=false;btn.textContent="Criar meu cartão"}});

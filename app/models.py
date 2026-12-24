@@ -81,6 +81,12 @@ class Customer(Base):
     total_earned: Mapped[int] = mapped_column(Integer, default=0)
     total_redeemed: Mapped[int] = mapped_column(Integer, default=0)
     pass_version: Mapped[int] = mapped_column(Integer, default=1)
+    # Aceite do aviso de privacidade (LGPD) e dos termos no cadastro.
+    # Clientes antigos (antes desta função) ficam com NULL.
+    terms_accepted_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True)
+    terms_version: Mapped[str | None] = mapped_column(
+        String(40), nullable=True)
     active: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow)
@@ -117,6 +123,54 @@ class PassDevice(Base):
     serial_number: Mapped[str] = mapped_column(String(40), index=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow)
+
+
+class CustomerEditRequest(Base):
+    """Pedido do ADM para alterar dados do cliente. Só é aplicado
+    depois que o próprio cliente aprova na página do cartão dele."""
+    __tablename__ = "customer_edit_requests"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    customer_id: Mapped[int] = mapped_column(
+        ForeignKey("customers.id"), index=True)
+    business_id: Mapped[int] = mapped_column(
+        ForeignKey("businesses.id"), index=True)
+    requested_by: Mapped[str] = mapped_column(EncryptedText)
+    # Antes -> depois (criptografados, como os dados do cliente).
+    old_name: Mapped[str | None] = mapped_column(EncryptedText, nullable=True)
+    new_name: Mapped[str | None] = mapped_column(EncryptedText, nullable=True)
+    old_phone: Mapped[str | None] = mapped_column(EncryptedText, nullable=True)
+    new_phone: Mapped[str | None] = mapped_column(EncryptedText, nullable=True)
+    status: Mapped[str] = mapped_column(
+        String(20), default="pendente", index=True)  # pendente|aprovada|recusada
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, index=True)
+    decided_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True)
+
+
+class AdminAlert(Base):
+    """Alerta para o ADM no painel (ex.: cliente a 2 pontos do prêmio).
+
+    status: ativa (não vista) | dispensada (ADM marcou como vista) |
+    encerrada (cliente saiu da faixa; se voltar, gera alerta novo).
+    """
+    __tablename__ = "admin_alerts"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    customer_id: Mapped[int] = mapped_column(
+        ForeignKey("customers.id"), index=True)
+    business_id: Mapped[int] = mapped_column(
+        ForeignKey("businesses.id"), index=True)
+    kind: Mapped[str] = mapped_column(String(30), default="quase_premio")
+    points: Mapped[int] = mapped_column(Integer)
+    goal_points: Mapped[int] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(
+        String(20), default="ativa", index=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, index=True)
+    dismissed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True)
+    dismissed_by: Mapped[str | None] = mapped_column(
+        EncryptedText, nullable=True)
 
 
 class AuditLog(Base):

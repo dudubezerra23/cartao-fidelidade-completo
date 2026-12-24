@@ -42,7 +42,8 @@ def login(client, username="admin", password="admin12345"):
 
 def signup(client, name="Ana Souza", phone="(71) 99999-1234"):
     response = client.post("/api/public/businesses/acai-do-cais/signup",
-                           json={"name": name, "phone": phone})
+                           json={"name": name, "phone": phone,
+                                 "accept_terms": True})
     assert response.status_code == 201, response.text
     return response.json()
 
@@ -244,3 +245,144 @@ def test_database_url_do_render_e_normalizada():
     assert (raiz / "Dockerfile").exists()
     assert (raiz / "render.yaml").exists()
     assert (raiz / "docs" / "PUBLICAR_ONLINE.md").exists()
+
+
+def test_signup_requires_lgpd_terms_acceptance(client):
+    # Sem aceite, não cadastra.
+    response = client.post("/api/public/businesses/acai-do-cais/signup",
+                           json={"name": "Beto Lima",
+                                 "phone": "(71) 98888-0000"})
+    assert response.status_code == 422
+    assert "LGPD" in response.json()["detail"]
+    assert client.get("/health").json()["counts"]["customers"] == 0
+
+    # O texto do aviso vem com o nome da loja e tem versão.
+    public = client.get("/api/public/businesses/acai-do-cais").json()
+    assert "Açaí do Cais" in public["terms_text"]
+    assert "LGPD" in public["terms_text"]
+    assert public["terms_version"]
+
+    # Com aceite, cadastra e o aceite fica registrado (data + versão).
+    card = signup(client, "Beto Lima", "(71) 98888-0000")
+    admin = login(client)
+    row = client.get("/api/customers", headers=admin).json()[0]
+    assert row["card_code"] == card["customer"]["card_code"]
+    assert row["terms_accepted_at"]
+    assert row["terms_version"] == public["terms_version"]
+
+    # A página de cadastro mostra o aviso e a caixa de aceite.
+    page = client.get("/loja/acai-do-cais").text
+    assert "Aviso de privacidade (LGPD)" in page
+    assert "acceptTerms" in page
+
+
+def test_customer_qr_code_points_to_admin_with_customer(client):
+    card = signup(client)
+    code = card["customer"]["card_code"]
+    qr = client.get(f"/api/cards/{code}/qr").json()
+    assert qr["url"].endswith(f"/admin?cliente={code}")
+    assert qr["qr_image"].startswith("data:image/png;base64,")
+    # Nenhum dado pessoal no QR: só o código do cartão.
+    assert "Ana" not in qr["url"] and "99999" not in qr["url"]
+    page = client.get(f"/cartao/{code}").text
+    assert "Meu QR Code" in page
+    assert "customerQr" in page
+
+
+def test_admin_edit_only_applies_after_customer_approval(client):
+    admin = login(client)
+    client.post("/api/users", headers=admin, json={
+        "username": "caixa", "password": "caixa12345", "role": "caixa"})
+    caixa = login(client, "caixa", "caixa12345")
+    card = signup(client)
+    code = card["customer"]["card_code"]
+
+    # Caixa não propõe edição; só o ADM.
+    assert client.post(f"/api/customers/{code}/edit-request",
+                       headers=caixa,
+                       json={"name": "Ana S. Souza"}).status_code == 403
+
+    # ADM propõe; nada muda ainda.
+    proposed = client.post(f"/api/customers/{code}/edit-request",
+                           headers=admin,
+                           json={"name": "Ana S. Souza",
+                                 "phone": "(71) 97777-2222"})
+    assert proposed.status_code == 201, proposed.text
+    request_id = proposed.json()["id"]
+    row = client.get("/api/customers", headers=admin).json()[0]
+    assert row["name"] == "Ana Souza" and row["pending_edit_request"]
+
+    # Cliente vê o pedido com antes -> depois na página do cartão.
+    pending = client.get(f"/api/cards/{code}/edit-requests").json()
+    assert len(pending) == 1
+    changes = {c["field"]: c for c in pending[0]["changes"]}
+    assert changes["name"]["before"] == "Ana Souza"
+    assert changes["name"]["after"] == "Ana S. Souza"
+    assert changes["phone"]["after"] == "(71) 97777-2222"
+
+    # Recusar não muda nada.
+    refused = client.post(
+        f"/api/cards/{code}/edit-requests/{request_id}/decision",
+        json={"approve": False}).json()
+    assert refused["request"]["status"] == "recusada"
+    assert refused["request"]["decided_at"]
+    assert client.get("/api/customers", headers=admin).json()[0]["name"] \
+        == "Ana Souza"
+
+    # Nova proposta + aprovação aplica e registra a decisão.
+    proposed2 = client.post(f"/api/customers/{code}/edit-request",
+                            headers=admin,
+                            json={"name": "Ana S. Souza"}).json()
+    approved = client.post(
+        f"/api/cards/{code}/edit-requests/{proposed2['id']}/decision",
+        json={"approve": True}).json()
+    assert approved["request"]["status"] == "aprovada"
+    assert approved["customer"]["name"] == "Ana S. Souza"
+    assert client.get("/api/customers", headers=admin).json()[0]["name"] \
+        == "Ana S. Souza"
+    # Decisão repetida é recusada.
+    assert client.post(
+        f"/api/cards/{code}/edit-requests/{proposed2['id']}/decision",
+        json={"approve": True}).status_code == 409
+
+
+def test_alert_when_customer_is_two_points_from_reward(client):
+    admin = login(client)
+    client.post("/api/users", headers=admin, json={
+        "username": "caixa", "password": "caixa12345", "role": "caixa"})
+    caixa = login(client, "caixa", "caixa12345")
+    card = signup(client)  # 1 ponto de boas-vindas, meta 10
+    code = card["customer"]["card_code"]
+    assert client.get("/api/alerts", headers=admin).json() == []
+
+    # Sobe até 8/10: faltam exatamente 2 -> alerta para o ADM.
+    result = client.post("/api/points/add", headers=admin,
+                         json={"card_code": code, "points": 7}).json()
+    assert result["points"] == 8 and result["near_reward"] is True
+    assert result["admin_alert_created"] is True
+    alerts = client.get("/api/alerts", headers=admin).json()
+    assert len(alerts) == 1
+    assert alerts[0]["name"] == "Ana Souza"
+    assert alerts[0]["phone"] == "(71) 99999-1234"
+    assert alerts[0]["missing_points"] == 2
+    # Caixa não vê os alertas do ADM.
+    assert client.get("/api/alerts", headers=caixa).status_code == 403
+
+    # ADM dispensa; continuar a 2 pontos não gera alerta novo.
+    alert_id = alerts[0]["id"]
+    dismissed = client.post(f"/api/alerts/{alert_id}/dismiss",
+                            headers=admin).json()
+    assert dismissed["status"] == "dispensada"
+    assert client.get("/api/alerts", headers=admin).json() == []
+
+    # Sai da faixa (9/10) e volta (resgata não dá; usa ajuste via
+    # novo ciclo): ganha até 10, resgata para 0 e sobe de novo até 8.
+    client.post("/api/points/add", headers=admin,
+                json={"card_code": code, "points": 2})
+    client.post("/api/points/redeem", headers=admin,
+                json={"card_code": code})
+    result = client.post("/api/points/add", headers=admin,
+                         json={"card_code": code, "points": 8}).json()
+    assert result["admin_alert_created"] is True
+    alerts = client.get("/api/alerts", headers=admin).json()
+    assert len(alerts) == 1 and alerts[0]["id"] != alert_id

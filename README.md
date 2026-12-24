@@ -22,6 +22,19 @@ mostrando quantos pontos faltam para o prêmio.
    passe aparecer na tela de bloqueio com o texto que você definir.
 5. **Resgate** — ao completar a meta, o caixa resgata o prêmio no
    painel e o saldo volta a acumular.
+6. **QR Code do cliente** — na página do cartão, o cliente tem o QR
+   próprio para mostrar no caixa; a loja lê (câmera do painel ou
+   câmera do celular) e o cliente já vem selecionado para lançar os
+   pontos, sem digitar código.
+7. **Editar dados com autorização** — o ADM propõe a alteração de
+   nome/telefone no painel; o cliente vê o antes → depois na página
+   do cartão dele e aprova ou recusa. Sem aprovação, nada muda.
+8. **Alerta de quase-prêmio** — quando um cliente fica a exatamente
+   2 pontos do prêmio, aparece um alerta no painel do ADM com nome
+   e telefone dele (dá para marcar como visto).
+9. **LGPD no cadastro** — o cliente lê o aviso de privacidade e os
+   termos de responsabilidade e precisa aceitar para criar o cartão;
+   o aceite fica registrado com data/hora e versão do texto.
 
 ## Rodar agora (demonstração)
 

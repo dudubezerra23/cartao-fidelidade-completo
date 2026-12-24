@@ -15,8 +15,8 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from .config import Settings
 from .crypto import blind_index, configure_crypto
-from .models import (AuditLog, Base, Business, Customer, PassDevice,
-                     PointEvent, User)
+from .models import (AdminAlert, AuditLog, Base, Business, Customer,
+                     CustomerEditRequest, PassDevice, PointEvent, User)
 from .push import notify_devices
 from .security import (create_token, decode_token, hash_password,
                        hash_token, new_auth_token, new_card_code,
@@ -52,6 +52,18 @@ class BusinessIn(BaseModel):
 class SignupIn(BaseModel):
     name: str
     phone: str
+    # Aceite do aviso de privacidade (LGPD) e dos termos: obrigatório.
+    accept_terms: bool = False
+    terms_version: str | None = None
+
+
+class EditRequestIn(BaseModel):
+    name: str | None = None
+    phone: str | None = None
+
+
+class EditDecisionIn(BaseModel):
+    approve: bool
 
 
 class PointsIn(BaseModel):
@@ -80,6 +92,41 @@ def _iso(value) -> str | None:
     return value.isoformat() if value else None
 
 
+# Versão do aviso de privacidade/termos mostrada no cadastro. Se o
+# texto mudar, troque a versão: o aceite de cada cliente guarda qual
+# versão ele aceitou e quando.
+TERMS_VERSION = "2026-12-24-v1"
+
+
+def terms_text(business_name: str) -> str:
+    return (
+        f"Aviso de privacidade (LGPD) e termos de responsabilidade — "
+        f"{business_name}\n\n"
+        "1. O que coletamos: seu nome e seu telefone/WhatsApp, informados "
+        "por você neste cadastro, além dos pontos que você ganha e resgata "
+        "no programa de fidelidade.\n"
+        "2. Para que usamos: somente para identificar seu cartão, contar "
+        "seus pontos, liberar seu prêmio e falar com você sobre o programa "
+        "(por exemplo, avisar quando estiver perto de resgatar). Não "
+        "vendemos seus dados nem usamos para outra finalidade.\n"
+        "3. Como guardamos: nome e telefone ficam criptografados no banco "
+        "de dados e só a loja acessa, com login e senha.\n"
+        "4. Seus direitos (LGPD): você pode pedir para ver, corrigir ou "
+        "apagar seus dados a qualquer momento, falando com a loja. Se "
+        "pedir para apagar, seu cartão e seus pontos são encerrados.\n"
+        "5. Termos do programa: os pontos são pessoais e intransferíveis, "
+        "valem só nesta loja e não viram dinheiro. A loja pode ajustar "
+        "regras, meta e prêmio do programa, avisando no próprio cartão. "
+        "Ao resgatar, os pontos da meta são descontados do saldo.\n"
+        "6. Responsabilidade: confira se seu nome e telefone estão certos "
+        "no cadastro — é por eles que a loja identifica seu cartão. "
+        "Guarde o link/QR do seu cartão: quem tiver acesso a ele pode ver "
+        "seus pontos.\n\n"
+        "Ao marcar a caixa de aceite e criar o cartão, você confirma que "
+        "leu este aviso e concorda com o uso dos seus dados como descrito "
+        "acima.")
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings()
     configure_crypto(settings.data_encryption_key or settings.secret_key)
@@ -102,6 +149,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 if _name not in _existing:
                     _conn.execute(_text(
                         f"ALTER TABLE businesses ADD COLUMN {_name} {_type}"))
+    # Migração leve: aceite de termos em bancos antigos (aditiva, sem
+    # apagar nada). As tabelas novas (pedidos de edição e alertas) são
+    # criadas pelo create_all acima.
+    if _insp.has_table("customers"):
+        _existing = {c["name"] for c in _insp.get_columns("customers")}
+        with engine.begin() as _conn:
+            for _name, _type in [("terms_accepted_at", "TIMESTAMP"),
+                                 ("terms_version", "VARCHAR(40)")]:
+                if _name not in _existing:
+                    _conn.execute(_text(
+                        f"ALTER TABLE customers ADD COLUMN {_name} {_type}"))
     session_factory = sessionmaker(bind=engine, autoflush=False,
                                    expire_on_commit=False)
 
@@ -186,6 +244,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "google_wallet_ready": settings.google_wallet_ready,
             "apple_pass_url": f"/api/cards/{customer.card_code}/apple.pkpass",
             "google_save_url": f"/api/cards/{customer.card_code}/google",
+            "customer_qr_url": f"/api/cards/{customer.card_code}/qr",
         }
 
     def bump_and_notify(db, customer: Customer) -> None:
@@ -195,6 +254,38 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         tokens = [d.push_token for d in db.scalars(select(PassDevice).where(
             PassDevice.serial_number == customer.card_code)).all()]
         notify_devices(settings, tokens)
+
+    def qr_data_uri(url: str) -> str:
+        buffer = io.BytesIO()
+        qrcode.make(url).save(buffer, format="PNG")
+        return ("data:image/png;base64,"
+                + base64.b64encode(buffer.getvalue()).decode())
+
+    def refresh_near_reward_alert(db, business, customer) -> bool:
+        """Alerta do ADM quando o cliente fica a exatamente 2 pontos
+        do prêmio. Não duplica enquanto ele continuar nessa faixa
+        (mesmo se o ADM dispensar); se sair da faixa, o alerta é
+        encerrado e, se voltar, um novo é gerado.
+        Retorna True se um alerta novo foi criado."""
+        near = (business.goal_points > 2
+                and customer.points == business.goal_points - 2)
+        open_alerts = db.scalars(select(AdminAlert).where(
+            AdminAlert.customer_id == customer.id,
+            AdminAlert.kind == "quase_premio",
+            AdminAlert.status.in_(["ativa", "dispensada"]))).all()
+        if not near:
+            for alert in open_alerts:
+                alert.status = "encerrada"
+            return False
+        if open_alerts:
+            return False
+        db.add(AdminAlert(customer_id=customer.id,
+                          business_id=business.id, kind="quase_premio",
+                          points=customer.points,
+                          goal_points=business.goal_points,
+                          status="ativa"))
+        db.flush()
+        return True
 
     # ---------- páginas ----------
     @app.get("/")
@@ -305,6 +396,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(404, "loja não encontrada")
         for field_name, value in data.model_dump(exclude={"slug"}).items():
             setattr(business, field_name, value)
+        # Se a meta mudou, quem ficou a 2 pontos do prêmio gera alerta.
+        db.flush()
+        for customer in db.scalars(select(Customer).where(
+                Customer.business_id == business.id,
+                Customer.active.is_(True))).all():
+            refresh_near_reward_alert(db, business, customer)
         audit(db, admin.username, "editar_loja", business.name)
         db.commit()
         return {"id": business.id, "slug": business.slug, "name": business.name}
@@ -331,7 +428,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "goal_points": business.goal_points,
                 "welcome_points": business.welcome_points,
                 "background_color": business.background_color,
-                "foreground_color": business.foreground_color}
+                "foreground_color": business.foreground_color,
+                "terms_version": TERMS_VERSION,
+                "terms_text": terms_text(business.name)}
 
     @app.post("/api/public/businesses/{slug}/signup", status_code=201)
     def signup(slug: str, data: SignupIn, request: Request,
@@ -339,12 +438,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         business = business_or_404(db, slug)
         if not data.name.strip() or len(re.sub(r"\D", "", data.phone)) < 10:
             raise HTTPException(422, "informe nome e telefone/WhatsApp válido")
+        if not data.accept_terms:
+            raise HTTPException(
+                422, "para criar o cartão é preciso ler e aceitar o aviso "
+                     "de privacidade (LGPD) e os termos de responsabilidade")
         existing = db.scalar(select(Customer).where(
             Customer.business_id == business.id,
             Customer.phone_hash == blind_index(data.phone, "phone"),
             Customer.active.is_(True)))
         if existing is not None:
             # Já tem cartão: devolve o mesmo (não duplica pontos).
+            # Se ele ainda não tinha aceite registrado, registra agora.
+            if existing.terms_accepted_at is None:
+                existing.terms_accepted_at = datetime.now(timezone.utc)
+                existing.terms_version = TERMS_VERSION
+                db.commit()
             return {**card_payload(db, business, existing, request),
                     "already_registered": True}
         auth_token = new_auth_token()
@@ -353,7 +461,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             phone=data.phone.strip(), card_code=new_card_code(),
             auth_token_hash=hash_token(auth_token),
             points=business.welcome_points,
-            total_earned=business.welcome_points)
+            total_earned=business.welcome_points,
+            terms_accepted_at=datetime.now(timezone.utc),
+            terms_version=TERMS_VERSION)
         db.add(customer)
         db.flush()
         # Guarda o token puro só na sessão do cadastro via cookie-like:
@@ -363,6 +473,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                           delta=business.welcome_points,
                           balance_after=customer.points,
                           kind="boas_vindas", actor="cadastro_qr"))
+        refresh_near_reward_alert(db, business, customer)
         audit(db, "cliente", "cadastro_fidelidade", customer.card_code)
         db.commit()
         return {**card_payload(db, business, customer, request),
@@ -374,6 +485,79 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         customer = customer_or_404(db, card_code)
         business = db.get(Business, customer.business_id)
         return card_payload(db, business, customer, request)
+
+    @app.get("/api/cards/{card_code}/qr")
+    def customer_qr(card_code: str, request: Request,
+                    db: Session = Depends(get_db)):
+        """QR Code próprio do cliente, para mostrar no caixa.
+
+        Aponta para o painel da loja já com o cliente selecionado
+        (/admin?cliente=CODIGO): quem lê precisa estar logado como
+        caixa/ADM para lançar pontos. O QR só carrega o código do
+        cartão, nenhum dado pessoal."""
+        customer = customer_or_404(db, card_code)
+        url = f"{base_url(request)}/admin?cliente={customer.card_code}"
+        return {"url": url, "card_code": customer.card_code,
+                "qr_image": qr_data_uri(url)}
+
+    # ---------- autorização do cliente para o ADM editar dados ----------
+    def edit_request_payload(req: CustomerEditRequest) -> dict:
+        changes = []
+        if req.new_name is not None:
+            changes.append({"field": "name", "label": "Nome",
+                            "before": req.old_name, "after": req.new_name})
+        if req.new_phone is not None:
+            changes.append({"field": "phone", "label": "Telefone/WhatsApp",
+                            "before": req.old_phone, "after": req.new_phone})
+        return {"id": req.id, "status": req.status, "changes": changes,
+                "requested_by": req.requested_by,
+                "created_at": _iso(req.created_at),
+                "decided_at": _iso(req.decided_at)}
+
+    @app.get("/api/cards/{card_code}/edit-requests")
+    def customer_edit_requests(card_code: str,
+                               db: Session = Depends(get_db)):
+        """Pedidos pendentes que o cliente vê na página do cartão."""
+        customer = customer_or_404(db, card_code)
+        rows = db.scalars(select(CustomerEditRequest).where(
+            CustomerEditRequest.customer_id == customer.id,
+            CustomerEditRequest.status == "pendente")
+            .order_by(CustomerEditRequest.created_at.desc())).all()
+        return [edit_request_payload(r) for r in rows]
+
+    @app.post("/api/cards/{card_code}/edit-requests/{request_id}/decision")
+    def customer_edit_decision(card_code: str, request_id: int,
+                               data: EditDecisionIn,
+                               db: Session = Depends(get_db)):
+        """Cliente aprova ou recusa. Só com aprovação muda alguma coisa."""
+        customer = customer_or_404(db, card_code)
+        req = db.get(CustomerEditRequest, request_id)
+        if req is None or req.customer_id != customer.id:
+            raise HTTPException(404, "pedido não encontrado")
+        if req.status != "pendente":
+            raise HTTPException(409, "este pedido já foi decidido")
+        req.decided_at = datetime.now(timezone.utc)
+        if data.approve:
+            if req.new_name is not None:
+                customer.name = req.new_name
+            if req.new_phone is not None:
+                customer.phone = req.new_phone
+            customer.updated_at = datetime.now(timezone.utc)
+            req.status = "aprovada"
+            bump_and_notify(db, customer)
+            audit(db, "cliente", "autorizou_edicao_dados",
+                  customer.card_code)
+        else:
+            req.status = "recusada"
+            audit(db, "cliente", "recusou_edicao_dados", customer.card_code)
+        db.commit()
+        business = db.get(Business, customer.business_id)
+        return {"request": edit_request_payload(req),
+                "customer": {"name": customer.name, "phone": customer.phone,
+                             "card_code": customer.card_code,
+                             "points": customer.points,
+                             "goal_points": business.goal_points
+                             if business else None}}
 
     # ---------- botões da carteira ----------
     @app.get("/api/cards/{card_code}/apple.pkpass")
@@ -424,13 +608,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         db.add(PointEvent(customer_id=customer.id, business_id=business.id,
                           delta=delta, balance_after=new_balance,
                           kind=kind, actor=user.username, detail=detail))
+        alert_created = refresh_near_reward_alert(db, business, customer)
         bump_and_notify(db, customer)
         db.commit()
         return {"card_code": customer.card_code, "name": customer.name,
                 "points": customer.points,
                 "goal_points": business.goal_points,
                 "progress": progress_text(business, customer),
-                "reward_ready": customer.points >= business.goal_points}
+                "reward_ready": customer.points >= business.goal_points,
+                "near_reward": business.goal_points > 2 and
+                customer.points == business.goal_points - 2,
+                "admin_alert_created": alert_created}
 
     @app.post("/api/points/add")
     def add_points(data: PointsIn, db: Session = Depends(get_db),
@@ -461,6 +649,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if user.business_id and user.role != "admin":
             query = query.where(Customer.business_id == user.business_id)
         rows = db.scalars(query.limit(500)).all()
+        pending_edit_ids = set(db.scalars(select(
+            CustomerEditRequest.customer_id).where(
+            CustomerEditRequest.status == "pendente")).all())
         needle = q.strip().lower()
         result = []
         for c in rows:
@@ -475,8 +666,107 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "business": business.name if business else None,
                 "total_earned": c.total_earned,
                 "total_redeemed": c.total_redeemed,
+                "terms_accepted_at": _iso(c.terms_accepted_at),
+                "terms_version": c.terms_version,
+                "pending_edit_request": c.id in pending_edit_ids,
                 "updated_at": _iso(c.updated_at)})
         return result
+
+    # ---------- ADM propõe edição; cliente autoriza no site dele ----------
+    @app.post("/api/customers/{card_code}/edit-request", status_code=201)
+    def propose_edit(card_code: str, data: EditRequestIn,
+                     db: Session = Depends(get_db),
+                     admin: User = Depends(require_admin)):
+        """Somente o ADM propõe. Nada muda até o cliente aprovar na
+        página do cartão dele."""
+        customer = customer_or_404(db, card_code)
+        new_name = data.name.strip() if data.name else None
+        new_phone = data.phone.strip() if data.phone else None
+        if new_name is not None and not new_name:
+            raise HTTPException(422, "nome não pode ficar vazio")
+        if new_phone is not None and \
+                len(re.sub(r"\D", "", new_phone)) < 10:
+            raise HTTPException(422, "telefone/WhatsApp inválido")
+        if new_name == customer.name:
+            new_name = None
+        if new_phone == customer.phone:
+            new_phone = None
+        if new_name is None and new_phone is None:
+            raise HTTPException(422, "nenhuma alteração para propor")
+        if new_phone is not None:
+            clash = db.scalar(select(Customer).where(
+                Customer.business_id == customer.business_id,
+                Customer.phone_hash == blind_index(new_phone, "phone"),
+                Customer.id != customer.id, Customer.active.is_(True)))
+            if clash is not None:
+                raise HTTPException(
+                    409, "já existe outro cliente com esse telefone")
+        req = CustomerEditRequest(
+            customer_id=customer.id, business_id=customer.business_id,
+            requested_by=admin.username,
+            old_name=customer.name if new_name is not None else None,
+            new_name=new_name,
+            old_phone=customer.phone if new_phone is not None else None,
+            new_phone=new_phone, status="pendente")
+        db.add(req)
+        audit(db, admin.username, "propos_edicao_dados", customer.card_code)
+        db.commit()
+        return {**edit_request_payload(req),
+                "card_code": customer.card_code,
+                "customer_name": customer.name}
+
+    @app.get("/api/edit-requests")
+    def list_edit_requests(db: Session = Depends(get_db),
+                           admin: User = Depends(require_admin)):
+        rows = db.scalars(select(CustomerEditRequest)
+                          .order_by(CustomerEditRequest.created_at.desc())
+                          .limit(100)).all()
+        result = []
+        for req in rows:
+            customer = db.get(Customer, req.customer_id)
+            result.append({**edit_request_payload(req),
+                           "card_code": customer.card_code if customer
+                           else None,
+                           "customer_name": customer.name if customer
+                           else None})
+        return result
+
+    # ---------- alertas do ADM (cliente a 2 pontos do prêmio) ----------
+    @app.get("/api/alerts")
+    def list_alerts(db: Session = Depends(get_db),
+                    admin: User = Depends(require_admin)):
+        rows = db.scalars(select(AdminAlert).where(
+            AdminAlert.status == "ativa")
+            .order_by(AdminAlert.created_at.desc())).all()
+        result = []
+        for alert in rows:
+            customer = db.get(Customer, alert.customer_id)
+            if customer is None:
+                continue
+            result.append({
+                "id": alert.id, "kind": alert.kind,
+                "name": customer.name, "phone": customer.phone,
+                "card_code": customer.card_code,
+                "points": customer.points,
+                "goal_points": alert.goal_points,
+                "missing_points": alert.goal_points - customer.points,
+                "created_at": _iso(alert.created_at)})
+        return result
+
+    @app.post("/api/alerts/{alert_id}/dismiss")
+    def dismiss_alert(alert_id: int, db: Session = Depends(get_db),
+                      admin: User = Depends(require_admin)):
+        alert = db.get(AdminAlert, alert_id)
+        if alert is None:
+            raise HTTPException(404, "alerta não encontrado")
+        if alert.status == "ativa":
+            alert.status = "dispensada"
+            alert.dismissed_at = datetime.now(timezone.utc)
+            alert.dismissed_by = admin.username
+            audit(db, admin.username, "dispensou_alerta",
+                  f"alerta {alert.id}")
+            db.commit()
+        return {"id": alert.id, "status": alert.status}
 
     @app.get("/api/reports/summary")
     def summary(db: Session = Depends(get_db),

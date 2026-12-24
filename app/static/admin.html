@@ -25,6 +25,12 @@
 </div>
 <p class="msg" id="msg"></p>
 
+<section class="card hidden" id="alertsCard">
+  <h2>🔔 Alertas <small>(só você, ADM)</small></h2>
+  <p class="sub">Clientes a exatamente 2 pontos de resgatar o prêmio.</p>
+  <div id="alertsList"><p class="sub">Nenhum alerta no momento.</p></div>
+</section>
+
 <div class="grid-2">
   <section class="card">
     <h2>➕ Lançar pontos da compra</h2>
@@ -137,6 +143,8 @@ function renderCustomers(q=""){
     <td><div class="btn-row">
       <button data-action="add" data-code="${esc(c.card_code)}">+1 ponto</button>
       <button data-action="redeem" data-code="${esc(c.card_code)}">Resgatar</button>
+      ${me&&me.role==="admin"?`<button data-action="edit" data-code="${esc(c.card_code)}">✏️ Editar dados</button>`:""}
+      ${c.pending_edit_request?'<span class="ok">⏳ aguardando autorização do cliente</span>':""}
     </div></td></tr>`).join("")||'<tr><td colspan="6" class="center">Nenhum cliente ainda. Mostre o QR do caixa!</td></tr>';
 }
 async function refresh(){
@@ -159,6 +167,15 @@ async function refresh(){
       fill("#locationForm",["latitude","longitude","max_distance_m","relevant_text"]);
       updateDesignPreview();
     }
+    if(me.role==="admin"){
+      const alerts=await api("/api/alerts");
+      $("#alertsList").innerHTML=alerts.map(a=>`<div class="alert-item">
+        <span>⭐ <strong>${esc(a.name)}</strong> · ${esc(a.phone)} está a
+        <strong>${a.missing_points} pontos</strong> do prêmio
+        (${a.points}/${a.goal_points}).</span>
+        <button data-alert-dismiss="${a.id}">Marcar como visto</button></div>`).join("")
+        ||'<p class="sub">Nenhum alerta no momento.</p>';
+    }
     $("#walletStatus").textContent=
       `Carteira da Apple: ${health.apple_wallet_ready?"✅ ativa":"⏳ aguardando certificado"} · `+
       `Google Wallet: ${health.google_wallet_ready?"✅ ativa":"⏳ aguardando emissor"}`;
@@ -175,11 +192,26 @@ async function redeem(code){
   showMsg(`🎁 Prêmio resgatado! ${d.name} ficou com ${d.points} pontos.`);refresh();
 }
 document.addEventListener("click",async ev=>{
+  const dismiss=ev.target.closest("[data-alert-dismiss]");
+  if(dismiss){try{await api("/api/alerts/"+dismiss.dataset.alertDismiss+"/dismiss",{method:"POST"});
+    showMsg("Alerta marcado como visto. 🔔");refresh()}catch(e){showMsg(e.message,false)}return}
   const btn=ev.target.closest("[data-action]");if(!btn)return;
   try{if(btn.dataset.action==="add")await launch(btn.dataset.code,1);
-      if(btn.dataset.action==="redeem")await redeem(btn.dataset.code);}
+      if(btn.dataset.action==="redeem")await redeem(btn.dataset.code);
+      if(btn.dataset.action==="edit")await proposeEdit(btn.dataset.code);}
   catch(e){showMsg(e.message,false)}
 });
+async function proposeEdit(code){
+  const c=customers.find(x=>x.card_code===code);if(!c)return;
+  const name=prompt("Nome do cliente (o cliente precisa autorizar no site dele):",c.name);
+  if(name===null)return;
+  const phone=prompt("Telefone/WhatsApp do cliente:",c.phone);
+  if(phone===null)return;
+  await api("/api/customers/"+encodeURIComponent(code)+"/edit-request",
+    {method:"POST",body:JSON.stringify({name:name,phone:phone})});
+  showMsg("Pedido enviado. ✏️ Só muda quando o cliente aprovar na página do cartão dele.");
+  refresh();
+}
 $("#pointsForm").addEventListener("submit",async ev=>{ev.preventDefault();
   const fd=new FormData(ev.target);
   try{await launch(fd.get("card_code"),fd.get("points")?Number(fd.get("points")):null);ev.target.reset()}
@@ -194,9 +226,16 @@ $("#startCamBtn").addEventListener("click",async()=>{
     const v=$("#cam");v.srcObject=stream;v.classList.remove("hidden");$("#stopCamBtn").classList.remove("hidden");
     await v.play();scanning=true;const det=new BarcodeDetector({formats:["qr_code"]});
     while(scanning){const codes=await det.detect(v).catch(()=>[]);
-      if(codes.length){stopCam();await launch(codes[0].rawValue,null);break}
+      if(codes.length){stopCam();await launch(extractCardCode(codes[0].rawValue),null);break}
       await new Promise(r=>setTimeout(r,350))}}
   catch(e){showMsg("Não foi possível abrir a câmera: "+e.message,false)}});
+function extractCardCode(raw){
+  const text=String(raw||"").trim();
+  try{const url=new URL(text);const q=url.searchParams.get("cliente");
+    if(q)return q.toUpperCase()}catch(e){}
+  const m=text.toUpperCase().match(/FID-[A-Z0-9]+/);
+  return m?m[0]:text.toUpperCase();
+}
 function stopCam(){scanning=false;if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;
   $("#cam").classList.add("hidden");$("#stopCamBtn").classList.add("hidden")}
 $("#stopCamBtn").addEventListener("click",stopCam);
@@ -254,8 +293,15 @@ $("#refreshBtn").addEventListener("click",()=>{refresh();toast("Atualizado. ↻"
 (async()=>{if(!getToken()){location.href="/";return}
   try{me=await api("/api/auth/me")}catch{setToken("");location.href="/";return}
   $("#who").textContent=`${me.username} · ${me.role==="admin"?"Dono/ADM":"Caixa"}`;
-  if(me.role==="admin")["#settingsCard","#designCard","#locationCard"]
+  if(me.role==="admin")["#settingsCard","#designCard","#locationCard","#alertsCard"]
     .forEach(id=>$(id).classList.remove("hidden"));
+  const clienteParam=new URLSearchParams(location.search).get("cliente");
+  if(clienteParam){
+    const code=extractCardCode(clienteParam);
+    $("#pointsForm").card_code.value=code;
+    $("#redeemForm").card_code.value=code;
+    showMsg("Cliente "+code+" selecionado pelo QR. Confira e lance os pontos. ⭐");
+  }
   refresh();setInterval(refresh,30000)})();
 </script>
 </body>
