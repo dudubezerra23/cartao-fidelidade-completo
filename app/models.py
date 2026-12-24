@@ -1,0 +1,141 @@
+from __future__ import annotations
+
+from datetime import datetime, timezone
+
+from sqlalchemy import (Boolean, DateTime, Float, ForeignKey, Integer,
+                        String, Text, event)
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+
+from .crypto import EncryptedText, blind_index
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+def utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+class User(Base):
+    """Conta da loja (admin = dono; caixa = quem lança pontos)."""
+    __tablename__ = "users"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    username: Mapped[str] = mapped_column(EncryptedText)
+    username_hash: Mapped[str | None] = mapped_column(
+        String(64), unique=True, index=True, nullable=True)
+    password_hash: Mapped[str] = mapped_column(String(255))
+    role: Mapped[str] = mapped_column(String(20), default="caixa")  # admin|caixa
+    business_id: Mapped[int | None] = mapped_column(
+        ForeignKey("businesses.id"), nullable=True)
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow)
+
+
+class Business(Base):
+    """A loja: marca, regra de pontos e localização (para o cartão
+    aparecer na tela quando o cliente estiver perto)."""
+    __tablename__ = "businesses"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    slug: Mapped[str] = mapped_column(String(60), unique=True, index=True)
+    name: Mapped[str] = mapped_column(String(120))
+    reward_label: Mapped[str] = mapped_column(
+        String(120), default="um prêmio grátis")   # ex.: "um açaí grátis"
+    goal_points: Mapped[int] = mapped_column(Integer, default=10)
+    points_per_purchase: Mapped[int] = mapped_column(Integer, default=1)
+    welcome_points: Mapped[int] = mapped_column(Integer, default=1)
+    background_color: Mapped[str] = mapped_column(String(20), default="#14532d")
+    foreground_color: Mapped[str] = mapped_column(String(20), default="#ffffff")
+    label_color: Mapped[str] = mapped_column(String(20), default="#bbf7d0")
+    latitude: Mapped[float | None] = mapped_column(Float, nullable=True)
+    longitude: Mapped[float | None] = mapped_column(Float, nullable=True)
+    relevant_text: Mapped[str] = mapped_column(
+        String(200), default="Você tem pontos aqui! Passe para aproveitar.")
+    # Design do cartão (editável somente pelo ADM/dono no painel)
+    logo_text: Mapped[str | None] = mapped_column(String(60), nullable=True)
+    strip_symbol: Mapped[str] = mapped_column(String(10), default="★")
+    # Raio (metros) em que o cartão aparece na tela perto da loja
+    max_distance_m: Mapped[int] = mapped_column(Integer, default=200)
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow)
+
+    customers: Mapped[list["Customer"]] = relationship(back_populates="business")
+
+
+class Customer(Base):
+    __tablename__ = "customers"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    business_id: Mapped[int] = mapped_column(
+        ForeignKey("businesses.id"), index=True)
+    name: Mapped[str] = mapped_column(EncryptedText)
+    phone: Mapped[str] = mapped_column(EncryptedText)
+    phone_hash: Mapped[str | None] = mapped_column(
+        String(64), index=True, nullable=True)
+    # Código público do cartão (vai no QR/barcode e no serial do passe).
+    card_code: Mapped[str] = mapped_column(String(40), unique=True, index=True)
+    # Token secreto do passe (autentica atualizações da Apple Wallet).
+    auth_token_hash: Mapped[str] = mapped_column(String(64))
+    points: Mapped[int] = mapped_column(Integer, default=0)
+    total_earned: Mapped[int] = mapped_column(Integer, default=0)
+    total_redeemed: Mapped[int] = mapped_column(Integer, default=0)
+    pass_version: Mapped[int] = mapped_column(Integer, default=1)
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+    business: Mapped[Business] = relationship(back_populates="customers")
+
+
+class PointEvent(Base):
+    __tablename__ = "point_events"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    customer_id: Mapped[int] = mapped_column(
+        ForeignKey("customers.id"), index=True)
+    business_id: Mapped[int] = mapped_column(
+        ForeignKey("businesses.id"), index=True)
+    delta: Mapped[int] = mapped_column(Integer)  # +ganho / -resgate
+    balance_after: Mapped[int] = mapped_column(Integer)
+    kind: Mapped[str] = mapped_column(String(30))  # boas_vindas|compra|resgate|ajuste
+    actor: Mapped[str] = mapped_column(EncryptedText)
+    detail: Mapped[str | None] = mapped_column(EncryptedText, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, index=True)
+
+
+class PassDevice(Base):
+    """Aparelhos iPhone registrados para receber atualização do passe
+    (protocolo web service da Apple Wallet)."""
+    __tablename__ = "pass_devices"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    device_library_id: Mapped[str] = mapped_column(String(120), index=True)
+    push_token: Mapped[str] = mapped_column(String(200))
+    pass_type_id: Mapped[str] = mapped_column(String(120))
+    serial_number: Mapped[str] = mapped_column(String(40), index=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow)
+
+
+class AuditLog(Base):
+    __tablename__ = "audit_logs"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    actor: Mapped[str] = mapped_column(EncryptedText)
+    action: Mapped[str] = mapped_column(String(120))
+    detail: Mapped[str | None] = mapped_column(EncryptedText, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, index=True)
+
+
+def _fill_hashes(mapper, connection, target) -> None:
+    if hasattr(target, "username"):
+        target.username_hash = blind_index(target.username, "username")
+    if hasattr(target, "phone"):
+        target.phone_hash = blind_index(target.phone, "phone")
+
+
+for _model in (User, Customer):
+    event.listen(_model, "before_insert", _fill_hashes)
+    event.listen(_model, "before_update", _fill_hashes)

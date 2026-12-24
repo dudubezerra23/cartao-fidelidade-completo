@@ -1,0 +1,21 @@
+<!doctype html><html lang="pt-BR"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Cartão Fidelidade Wallet — Entrar</title><link rel="stylesheet" href="/static/app.css"></head>
+<body><main class="narrow" style="margin-top:6vh">
+<div class="brand" style="justify-content:center;text-align:center"><div>
+<div class="logo" style="margin:0 auto 10px">⭐</div><h1>Cartão Fidelidade Wallet</h1>
+<p class="sub">O cartão de pontos que mora na Carteira do celular do cliente — sem app, sem papel, e aparece na tela quando ele está perto da loja.</p></div></div>
+<section class="card"><h2>👋 Área da loja</h2>
+<p class="sub">Dono e caixa entram aqui para lançar pontos, resgatar prêmios e ver os clientes.</p>
+<form id="loginForm" class="stack" style="margin-top:14px">
+<label>Usuário<input name="username" required autocomplete="username" autofocus></label>
+<label>Senha<input name="password" type="password" required autocomplete="current-password"></label>
+<button class="primary" style="justify-content:center">Entrar →</button></form>
+<p class="msg" id="msg"></p>
+<small>Cliente? Leia o QR Code no caixa da loja para pegar seu cartão.</small></section>
+</main><script src="/static/app.js"></script><script>
+if(getToken())api("/api/auth/me").then(()=>location.href="/admin").catch(()=>setToken(""));
+$("#loginForm").addEventListener("submit",async ev=>{ev.preventDefault();
+try{const d=await api("/api/auth/login",{method:"POST",body:JSON.stringify(Object.fromEntries(new FormData(ev.target)))});
+setToken(d.token);location.href="/admin"}catch(e){$("#msg").textContent=e.message;$("#msg").className="msg bad"}});
+</script></body></html>

@@ -1,0 +1,40 @@
+<!doctype html><html lang="pt-BR"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Meu cartão fidelidade</title><link rel="stylesheet" href="/static/app.css"></head>
+<body><main class="narrow" style="margin-top:5vh">
+<div class="loyalty-card" id="card"><div id="storeName" style="font-weight:800;font-size:22px">Carregando…</div>
+<div class="points" id="points"></div><div class="stamps" id="stamps"></div>
+<div id="progress" style="font-weight:700"></div>
+<div id="customer" style="opacity:.9"></div></div>
+<section class="card"><h2>📲 Salvar na Carteira do celular</h2>
+<p class="sub">Salve uma vez e esqueça: os pontos atualizam sozinhos a cada compra e o cartão aparece na tela quando você estiver perto da loja.</p>
+<div style="display:grid;gap:10px;margin-top:14px">
+<button class="wallet-btn" id="appleBtn"> Adicionar à Carteira da Apple</button>
+<button class="wallet-btn google" id="googleBtn">Salvar no Google Wallet</button>
+</div><p class="msg" id="msg"></p>
+<small id="walletNote"></small></section>
+<p class="footer-note">Apresente este cartão no caixa a cada compra para ganhar pontos.</p>
+</main><script src="/static/app.js"></script><script>
+const code=location.pathname.split("/").pop();let data=null;
+async function refresh(){try{data=await api("/api/cards/"+encodeURIComponent(code));
+$("#storeName").textContent=data.business.name;
+$("#points").textContent=data.customer.points+"/"+data.business.goal_points+" pontos";
+$("#stamps").textContent=stamps(data.customer.points,data.business.goal_points);
+$("#progress").textContent=data.customer.progress;
+$("#customer").textContent=data.customer.name+" · "+data.customer.card_code;
+$("#card").style.background=`linear-gradient(150deg, ${data.business.background_color}, ${data.business.background_color}dd)`;
+const notes=[];
+if(!data.apple_wallet_ready)notes.push("Carteira da Apple aguardando o certificado da loja.");
+if(!data.google_wallet_ready)notes.push("Google Wallet aguardando a conta de emissor da loja.");
+$("#walletNote").textContent=notes.join(" ");
+}catch(e){$("#storeName").textContent="Cartão não encontrado"}}
+$("#appleBtn").addEventListener("click",async()=>{
+const token=localStorage.getItem("card_token_"+code)||"";
+if(!data.apple_wallet_ready){$("#msg").textContent="A loja ainda está ativando a Carteira da Apple. Seu cartão e pontos já estão salvos aqui.";$("#msg").className="msg bad";return}
+if(!token){$("#msg").textContent="Abra este cartão pelo link do cadastro neste aparelho para adicionar à Carteira.";$("#msg").className="msg bad";return}
+location.href=data.apple_pass_url+"?token="+encodeURIComponent(token)});
+$("#googleBtn").addEventListener("click",async()=>{
+if(!data.google_wallet_ready){$("#msg").textContent="A loja ainda está ativando o Google Wallet. Seu cartão e pontos já estão salvos aqui.";$("#msg").className="msg bad";return}
+try{const d=await api(data.google_save_url);location.href=d.save_url}catch(e){$("#msg").textContent=e.message;$("#msg").className="msg bad"}});
+refresh();setInterval(refresh,15000);
+</script></body></html>
