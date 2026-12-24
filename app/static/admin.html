@@ -150,6 +150,16 @@
     <small>Use estando na loja, para o cartão aparecer na hora certa.</small>
   </div>
 </section>
+<section class="card" id="passwordCard">
+  <h2>🔑 Trocar minha senha</h2>
+  <p class="sub">Troque a senha inicial que você recebeu por uma só sua. Ao trocar, as outras sessões abertas com a senha antiga param de valer.</p>
+  <form id="passwordForm" style="margin-top:12px">
+    <label class="grow">Senha atual<input name="current_password" type="password" required autocomplete="current-password"></label>
+    <label class="grow">Nova senha<input name="new_password" type="password" required minlength="8" autocomplete="new-password" placeholder="Mínimo 8 caracteres"></label>
+    <label class="grow">Confirmar nova senha<input name="confirm_password" type="password" required minlength="8" autocomplete="new-password"></label>
+    <button class="primary">Trocar senha</button>
+  </form>
+</section>
 <p class="footer-note">🔒 Nome e telefone dos clientes ficam criptografados no banco.</p>
 </div>
 
@@ -219,6 +229,7 @@ async function renderSuperBusinesses(){
     <td>${b.active?'<span class="ok">Ativa</span>':'<span class="bad">Desativada</span>'}</td>
     <td><div class="btn-row">
       <button data-super-toggle="${b.id}" data-active="${b.active?"0":"1"}">${b.active?"Desativar":"Reativar"}</button>
+      <button data-super-delete="${b.id}" data-name="${esc(b.name)}" data-slug="${esc(b.slug)}">🗑 Excluir</button>
     </div></td></tr>`).join("")
     ||'<tr><td colspan="7" class="center">Nenhuma loja ainda.</td></tr>';
 }
@@ -249,6 +260,25 @@ $("#superBusinessForm").addEventListener("submit",async ev=>{
   }catch(e){showMsg(e.message,false)}
 });
 document.addEventListener("click",async ev=>{
+  const del=ev.target.closest("[data-super-delete]");
+  if(del){
+    const typed=prompt(
+      `⚠️ EXCLUIR a loja "${del.dataset.name}" para sempre?\n\n`+
+      `Isso apaga os clientes, os pontos, os usuários e todo o `+
+      `histórico desta loja. NÃO tem volta.\n\n`+
+      `Se é só uma pausa (ex.: mensalidade atrasada), cancele aqui `+
+      `e use o botão Desativar, que não apaga nada.\n\n`+
+      `Para confirmar a exclusão, digite o nome da loja ou o `+
+      `endereço dela (${del.dataset.slug}):`);
+    if(typed===null)return;
+    try{
+      const r=await api(`/api/super/businesses/${del.dataset.superDelete}`,
+        {method:"DELETE",body:JSON.stringify({confirm:typed})});
+      showMsg(`Loja "${r.deleted.name}" excluída para sempre. 🗑`);
+      refresh();
+    }catch(e){showMsg(e.message,false)}
+    return;
+  }
   const toggle=ev.target.closest("[data-super-toggle]");
   if(!toggle)return;
   const active=toggle.dataset.active==="1";
@@ -367,6 +397,17 @@ $("#printQrBtn").addEventListener("click",()=>window.print());
 $("#copyUrlBtn").addEventListener("click",async()=>{
   try{await navigator.clipboard.writeText($("#registerUrl").textContent);toast("Link copiado. 📋")}
   catch{toast("Copie o link manualmente.")}});
+$("#passwordForm").addEventListener("submit",async ev=>{ev.preventDefault();
+  const body=Object.fromEntries(new FormData(ev.target));
+  if(body.new_password!==body.confirm_password){
+    showMsg("A confirmação não é igual à nova senha.",false);return}
+  try{
+    const r=await api("/api/auth/change-password",
+      {method:"POST",body:JSON.stringify(body)});
+    if(r.token)setToken(r.token);
+    ev.target.reset();
+    showMsg("Senha trocada. 🔑 Use a nova senha no próximo login.");
+  }catch(e){showMsg(e.message,false)}});
 $("#search").addEventListener("input",e=>renderCustomers(e.target.value.trim().toLowerCase()));
 $("#refreshBtn").addEventListener("click",()=>{refresh();toast("Atualizado. ↻")});
 (async()=>{if(!getToken()){location.href="/";return}

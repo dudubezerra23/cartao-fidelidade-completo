@@ -39,7 +39,16 @@ mostrando quantos pontos faltam para o prêmio.
     painel, cada uma separada (nome, prêmio, regras, design,
     localização, clientes e pontos próprios, endereço
     `/loja/<slug>` próprio), já criando o usuário ADM daquela loja.
-    Também pode desativar/reativar uma loja sem apagar nada.
+    Também pode desativar/reativar uma loja sem apagar nada e
+    **excluir** uma loja para sempre (clientes, pontos, usuários e
+    histórico dela), só digitando o nome ou o endereço da loja
+    como confirmação. Se excluir a própria loja, continua logando
+    como ADM geral e pode cadastrar outra.
+11. **Trocar minha senha** — qualquer usuário logado no painel
+    (ADM geral, ADM da loja ou caixa) troca a própria senha
+    informando a atual; é assim que o dono da loja troca a senha
+    inicial entregue pelo ADM geral. Ao trocar, as outras sessões
+    abertas com a senha antiga param de valer.
 
 ## Papéis: ADM geral, ADM da loja e caixa
 
@@ -62,7 +71,10 @@ mostrando quantos pontos faltam para o prêmio.
 
 Loja **desativada** pelo ADM geral não aceita cadastro novo e a
 equipe dela perde o login até ser reativada; clientes e pontos ficam
-guardados.
+guardados. Loja **excluída** pelo ADM geral some de vez, com clientes,
+pontos, usuários e histórico dela — as outras lojas não são tocadas,
+e a loja de demonstração excluída não volta ao reiniciar o servidor.
+Para pausa (ex.: mensalidade atrasada), prefira **Desativar**.
 
 ## Rodar agora (demonstração)
 

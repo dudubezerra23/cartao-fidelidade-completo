@@ -27,6 +27,9 @@ class User(Base):
     username_hash: Mapped[str | None] = mapped_column(
         String(64), unique=True, index=True, nullable=True)
     password_hash: Mapped[str] = mapped_column(String(255))
+    # Sobe a cada troca de senha: tokens de sessão antigos (com a
+    # versão anterior) param de valer na hora.
+    password_version: Mapped[int] = mapped_column(Integer, default=1)
     role: Mapped[str] = mapped_column(
         String(20), default="caixa")  # superadmin|admin|caixa
     business_id: Mapped[int | None] = mapped_column(

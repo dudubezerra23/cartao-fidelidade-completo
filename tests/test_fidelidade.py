@@ -651,3 +651,163 @@ def test_desativar_loja_bloqueia_cadastro_e_login_sem_apagar(client):
     store_admin = login(client, "pizzariaze", "pizza12345")
     customers = client.get("/api/customers", headers=store_admin).json()
     assert [c["name"] for c in customers] == ["Maria Pizza"]
+
+
+def test_so_adm_geral_exclui_loja_com_confirmacao(client):
+    super_admin = login(client)
+    demo_card = signup(client)  # cliente da loja de demonstração
+    store = create_store(client, super_admin).json()
+    store_admin = login(client, "pizzariaze", "pizza12345")
+    client.post("/api/users", headers=store_admin, json={
+        "username": "caixapizza", "password": "caixa12345",
+        "role": "caixa"})
+    caixa = login(client, "caixapizza", "caixa12345")
+    pizza = client.post("/api/public/businesses/pizzaria-do-ze/signup",
+                        json={"name": "Maria Pizza",
+                              "phone": "(71) 96666-3333",
+                              "accept_terms": True}).json()
+    client.post("/api/points/add", headers=store_admin,
+                json={"card_code": pizza["customer"]["card_code"],
+                      "points": 5})  # gera alerta a 2 pontos da meta
+
+    # ADM de loja e caixa não excluem loja nenhuma (nem a própria).
+    for headers in (store_admin, caixa):
+        assert client.request(
+            "DELETE", f"/api/super/businesses/{store['id']}",
+            headers=headers,
+            json={"confirm": "pizzaria-do-ze"}).status_code == 403
+    # Confirmação errada não exclui.
+    wrong = client.request(
+        "DELETE", f"/api/super/businesses/{store['id']}",
+        headers=super_admin, json={"confirm": "outra-loja"})
+    assert wrong.status_code == 422
+    assert client.get("/api/public/businesses/pizzaria-do-ze"
+                      ).status_code == 200
+
+    # Com o slug digitado, exclui só aquela loja, inteira.
+    deleted = client.request(
+        "DELETE", f"/api/super/businesses/{store['id']}",
+        headers=super_admin, json={"confirm": "pizzaria-do-ze"})
+    assert deleted.status_code == 200, deleted.text
+    assert deleted.json()["customers_deleted"] == 1
+    assert client.get("/api/public/businesses/pizzaria-do-ze"
+                      ).status_code == 404
+    assert client.post("/api/public/businesses/pizzaria-do-ze/signup",
+                       json={"name": "João", "phone": "(71) 95555-4444",
+                             "accept_terms": True}).status_code == 404
+    # Equipe da loja excluída não loga mais (nem com token antigo).
+    assert client.post("/api/auth/login", json={
+        "username": "pizzariaze", "password": "pizza12345"}
+        ).status_code == 401
+    assert client.get("/api/auth/me",
+                      headers=store_admin).status_code == 401
+    # A outra loja segue intacta, com cliente e pontos.
+    stores = client.get("/api/super/businesses",
+                        headers=super_admin).json()
+    assert [b["slug"] for b in stores] == ["acai-do-cais"]
+    customers = client.get("/api/customers", headers=super_admin).json()
+    assert [c["name"] for c in customers] == ["Ana Souza"]
+    assert customers[0]["card_code"] == demo_card["customer"]["card_code"]
+    assert client.post("/api/points/add", headers=super_admin,
+                       json={"card_code": demo_card["customer"]
+                             ["card_code"]}).status_code == 200
+    # Excluir de novo: loja não existe mais.
+    assert client.request(
+        "DELETE", f"/api/super/businesses/{store['id']}",
+        headers=super_admin,
+        json={"confirm": "pizzaria-do-ze"}).status_code == 404
+
+
+def test_excluir_propria_loja_nao_tranca_adm_geral(client, tmp_path):
+    super_admin = login(client)
+    signup(client)
+    demo = client.get("/api/businesses", headers=super_admin).json()[0]
+    # Confirmação pelo NOME da loja também vale.
+    deleted = client.request(
+        "DELETE", f"/api/super/businesses/{demo['id']}",
+        headers=super_admin, json={"confirm": demo["name"]})
+    assert deleted.status_code == 200, deleted.text
+    # Continua logando como ADM geral e pode cadastrar outra loja.
+    super_admin = login(client)
+    me = client.get("/api/auth/me", headers=super_admin).json()
+    assert me["role"] == "superadmin" and me["business_id"] is None
+    assert client.get("/api/super/businesses",
+                      headers=super_admin).json() == []
+    created = create_store(client, super_admin)
+    assert created.status_code == 201, created.text
+    # Reiniciar não ressuscita a loja de demonstração excluída.
+    client2 = TestClient(create_app(make_settings(tmp_path)))
+    super2 = login(client2)
+    slugs = [b["slug"] for b in client2.get(
+        "/api/super/businesses", headers=super2).json()]
+    assert slugs == ["pizzaria-do-ze"]
+
+
+def test_trocar_propria_senha(client):
+    super_admin = login(client)
+    store = create_store(client, super_admin).json()
+    store_admin = login(client, "pizzariaze", "pizza12345")
+    other_session = login(client, "pizzariaze", "pizza12345")
+
+    # Senha atual errada, confirmação diferente e senha curta falham.
+    assert client.post("/api/auth/change-password", headers=store_admin,
+                       json={"current_password": "errada123",
+                             "new_password": "novasenha123",
+                             "confirm_password": "novasenha123"}
+                       ).status_code == 422
+    assert client.post("/api/auth/change-password", headers=store_admin,
+                       json={"current_password": "pizza12345",
+                             "new_password": "novasenha123",
+                             "confirm_password": "outra12345"}
+                       ).status_code == 422
+    assert client.post("/api/auth/change-password", headers=store_admin,
+                       json={"current_password": "pizza12345",
+                             "new_password": "curta1",
+                             "confirm_password": "curta1"}
+                       ).status_code == 422
+
+    # Com a senha atual certa, troca; a sessão atual recebe token novo.
+    changed = client.post("/api/auth/change-password",
+                          headers=store_admin,
+                          json={"current_password": "pizza12345",
+                                "new_password": "novasenha123",
+                                "confirm_password": "novasenha123"})
+    assert changed.status_code == 200, changed.text
+    new_headers = {"Authorization": f"Bearer {changed.json()['token']}"}
+    assert client.get("/api/auth/me",
+                      headers=new_headers).status_code == 200
+    # A outra sessão aberta com a senha antiga para de valer.
+    assert client.get("/api/auth/me",
+                      headers=other_session).status_code == 401
+    # Senha antiga não loga mais; a nova loga, na mesma loja.
+    assert client.post("/api/auth/login", json={
+        "username": "pizzariaze", "password": "pizza12345"}
+        ).status_code == 401
+    relogged = login(client, "pizzariaze", "novasenha123")
+    assert client.get("/api/auth/me", headers=relogged).json(
+    )["business_id"] == store["id"]
+
+    # Ninguém troca a senha de outro: a tela só mexe no próprio login.
+    # (Mesmo tentando, o campo de alvo é ignorado e quem muda é o
+    # próprio ADM geral — a senha do dono da loja continua a nova.)
+    changed_super = client.post(
+        "/api/auth/change-password", headers=super_admin,
+        json={"current_password": "admin12345",
+              "new_password": "super12345",
+              "confirm_password": "super12345",
+              "username": "pizzariaze"})
+    assert changed_super.status_code == 200
+    login(client, "pizzariaze", "novasenha123")  # intacta
+    login(client, "admin", "super12345")
+
+    # Caixa também troca a própria senha.
+    client.post("/api/users", headers=relogged, json={
+        "username": "caixapizza", "password": "caixa12345",
+        "role": "caixa"})
+    caixa = login(client, "caixapizza", "caixa12345")
+    assert client.post("/api/auth/change-password", headers=caixa,
+                       json={"current_password": "caixa12345",
+                             "new_password": "caixaNova123",
+                             "confirm_password": "caixaNova123"}
+                       ).status_code == 200
+    login(client, "caixapizza", "caixaNova123")

@@ -10,7 +10,7 @@ import qrcode
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import create_engine, func, select
+from sqlalchemy import create_engine, delete, func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from .config import Settings
@@ -59,6 +59,17 @@ class SuperBusinessIn(BusinessIn):
 
 class ActiveIn(BaseModel):
     active: bool
+
+
+class DeleteBusinessIn(BaseModel):
+    # Confirmação forte: digitar o nome ou o endereço (slug) da loja.
+    confirm: str
+
+
+class ChangePasswordIn(BaseModel):
+    current_password: str
+    new_password: str
+    confirm_password: str
 
 
 class SignupIn(BaseModel):
@@ -175,6 +186,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 if _name not in _existing:
                     _conn.execute(_text(
                         f"ALTER TABLE customers ADD COLUMN {_name} {_type}"))
+    # Migração leve: versão da senha em bancos antigos (aditiva).
+    # Quem já existe começa na versão 1 e os tokens já emitidos (sem
+    # "pv") continuam valendo até a primeira troca de senha.
+    if _insp.has_table("users"):
+        _existing = {c["name"] for c in _insp.get_columns("users")}
+        if "password_version" not in _existing:
+            with engine.begin() as _conn:
+                _conn.execute(_text(
+                    "ALTER TABLE users ADD COLUMN password_version "
+                    "INTEGER DEFAULT 1"))
     session_factory = sessionmaker(bind=engine, autoflush=False,
                                    expire_on_commit=False)
 
@@ -184,7 +205,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     # Loja de demonstração + admin inicial (primeira subida).
     with session_factory() as db:
-        if db.scalar(select(func.count(Business.id))) == 0:
+        # Loja de demonstração só na primeira subida (banco vazio).
+        # Se o ADM geral excluir todas as lojas, ela NÃO ressuscita
+        # no reinício: já existe usuário, então não é primeira subida.
+        if db.scalar(select(func.count(Business.id))) == 0 and \
+                db.scalar(select(func.count(User.id))) == 0:
             db.add(Business(
                 slug="acai-do-cais", name="Açaí do Cais",
                 reward_label="um açaí grátis", goal_points=10,
@@ -252,6 +277,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         user = db.get(User, int(payload["sub"]))
         if user is None or not user.active:
             raise HTTPException(401, "usuário inativo")
+        # Troca de senha invalida as outras sessões: o token carrega a
+        # versão da senha e ela precisa ser a atual. Tokens antigos,
+        # emitidos antes desta função (sem "pv"), valem como versão 1.
+        if int(payload.get("pv", 1)) != (user.password_version or 1):
+            raise HTTPException(
+                401, "senha alterada; faça login de novo")
         # Loja desativada pelo ADM geral: a equipe dela perde o acesso
         # na hora, mesmo com token válido. O ADM geral nunca é barrado.
         if user.role != "superadmin" and user.business_id:
@@ -416,7 +447,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     403, "esta loja foi desativada pelo administrador "
                          "do sistema")
         return {"token": create_token(user.id, user.username, user.role,
-                                      user.business_id, settings.secret_key),
+                                      user.business_id, settings.secret_key,
+                                      user.password_version or 1),
                 "username": user.username, "role": user.role,
                 "is_super_admin": user.role == "superadmin",
                 "business_id": user.business_id}
@@ -426,6 +458,36 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"id": user.id, "username": user.username, "role": user.role,
                 "is_super_admin": user.role == "superadmin",
                 "business_id": user.business_id}
+
+    @app.post("/api/auth/change-password")
+    def change_password(data: ChangePasswordIn,
+                        db: Session = Depends(get_db),
+                        user: User = Depends(current_user)):
+        """Troca a senha do PRÓPRIO usuário logado (ADM geral, ADM da
+        loja ou caixa). É assim que o dono da loja troca a senha
+        inicial entregue pelo ADM geral. Ninguém troca a senha de
+        outra pessoa por aqui: não há campo de usuário-alvo."""
+        if not verify_password(data.current_password, user.password_hash):
+            raise HTTPException(422, "senha atual incorreta")
+        if len(data.new_password) < 8:
+            raise HTTPException(
+                422, "a nova senha precisa de pelo menos 8 caracteres")
+        if data.new_password != data.confirm_password:
+            raise HTTPException(
+                422, "a confirmação não é igual à nova senha")
+        if data.new_password == data.current_password:
+            raise HTTPException(
+                422, "a nova senha precisa ser diferente da atual")
+        user.password_hash = hash_password(data.new_password)
+        user.password_version = (user.password_version or 1) + 1
+        audit(db, user.username, "trocar_propria_senha")
+        db.commit()
+        # Devolve token novo para esta sessão continuar logada; as
+        # outras sessões (versão antiga) param de valer na hora.
+        return {"ok": True,
+                "token": create_token(user.id, user.username, user.role,
+                                      user.business_id, settings.secret_key,
+                                      user.password_version)}
 
     @app.post("/api/users", status_code=201)
     def create_user(data: UserIn, db: Session = Depends(get_db),
@@ -571,6 +633,63 @@ def create_app(settings: Settings | None = None) -> FastAPI:
               business.name)
         db.commit()
         return business_payload(business)
+
+    @app.delete("/api/super/businesses/{business_id}")
+    def super_delete_business(business_id: int, data: DeleteBusinessIn,
+                              db: Session = Depends(get_db),
+                              admin: User = Depends(require_superadmin)):
+        """Exclui a loja e TUDO dela, sem volta: clientes, pontos,
+        usuários da loja, pedidos de edição, alertas e aparelhos de
+        passe. Só o ADM geral, e só digitando o nome ou o endereço
+        (slug) da loja como confirmação. Para só pausar uma loja,
+        use Desativar (não apaga nada).
+
+        Se a loja excluída for a do próprio ADM geral, ele NÃO fica
+        trancado para fora: o vínculo dele com a loja é desfeito
+        (business_id vazio) e ele continua logando como ADM geral,
+        podendo cadastrar outra loja. As outras lojas e os dados
+        delas não são tocados."""
+        business = db.get(Business, business_id)
+        if business is None:
+            raise HTTPException(404, "loja não encontrada")
+        typed = (data.confirm or "").strip().casefold()
+        if typed not in {business.name.strip().casefold(),
+                         business.slug.strip().casefold()}:
+            raise HTTPException(
+                422, "confirmação não confere: digite o nome ou o "
+                     "endereço (slug) da loja para excluir")
+        name, slug = business.name, business.slug
+        customer_ids = list(db.scalars(select(Customer.id).where(
+            Customer.business_id == business.id)))
+        card_codes = list(db.scalars(select(Customer.card_code).where(
+            Customer.business_id == business.id)))
+        # Ordem segura para as chaves estrangeiras (Postgres/SQLite):
+        # filhos primeiro, a loja por último.
+        if card_codes:
+            db.execute(delete(PassDevice).where(
+                PassDevice.serial_number.in_(card_codes)))
+        db.execute(delete(AdminAlert).where(
+            AdminAlert.business_id == business.id))
+        db.execute(delete(CustomerEditRequest).where(
+            CustomerEditRequest.business_id == business.id))
+        db.execute(delete(PointEvent).where(
+            PointEvent.business_id == business.id))
+        db.execute(delete(Customer).where(
+            Customer.business_id == business.id))
+        # Equipe da loja some junto; o ADM geral nunca é apagado —
+        # só perde o vínculo com a loja excluída.
+        for linked in db.scalars(select(User).where(
+                User.business_id == business.id)).all():
+            if linked.role == "superadmin":
+                linked.business_id = None
+            else:
+                db.delete(linked)
+        db.flush()
+        db.delete(business)
+        audit(db, admin.username, "excluir_loja", f"{name} ({slug})")
+        db.commit()
+        return {"ok": True, "deleted": {"name": name, "slug": slug},
+                "customers_deleted": len(customer_ids)}
 
     @app.patch("/api/businesses/{business_id}")
     def update_business(business_id: int, data: BusinessIn,
