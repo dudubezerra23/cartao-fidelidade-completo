@@ -239,3 +239,10 @@ scripts/        iniciar, gerar chaves, gerar CSR da Apple
 docs/           guia Apple/Google Wallet
 tests/          testes automatizados
 ```
+
+Atualização 2026-12-25 (cartão Google): o payload do Google Wallet
+passou a incluir o `programLogo` obrigatório da LoyaltyClass (logo
+pública da loja ou ícone padrão público do sistema), localização em
+`merchantLocations` e demais campos conferidos contra a
+documentação oficial. Sem o programLogo o Google recusava o cartão
+com erro genérico no Android.

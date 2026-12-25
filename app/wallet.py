@@ -196,9 +196,41 @@ def build_pkpass(settings: Settings, business: Business,
 
 # ---------------- Google Wallet ----------------
 
+def _google_program_logo(business: Business, base_url: str) -> dict:
+    """programLogo é OBRIGATÓRIO na LoyaltyClass (documentação oficial
+    do Google Wallet); sem ele o Google recusa o cartão com erro
+    genérico no aparelho. Usa a logomarca pública da loja quando há
+    e o ícone padrão público do sistema quando não há, sempre URL
+    HTTPS acessível sem login."""
+    if business.logo_image:
+        version = int(business.logo_updated_at.timestamp() * 1000) \
+            if business.logo_updated_at else 0
+        uri = (f"{base_url}/api/public/businesses/{business.slug}"
+               f"/logo?v={version}")
+    else:
+        uri = f"{base_url}/static/favicon.png"
+    return {
+        "sourceUri": {"uri": uri},
+        "contentDescription": {
+            "defaultValue": {
+                "language": "pt-BR",
+                "value": f"Logomarca de {business.name}",
+            },
+        },
+    }
+
+
 def google_save_url(settings: Settings, business: Business,
                     customer: Customer, base_url: str) -> str:
-    """Link 'Salvar no Google Wallet' (JWT RS256 da conta de serviço)."""
+    """Link 'Salvar no Google Wallet' (JWT RS256 da conta de serviço).
+
+    Payload conferido contra a documentação oficial (LoyaltyClass,
+    LoyaltyObject e JWT savetowallet): classe com id, issuerName,
+    programName, programLogo (obrigatório) e reviewStatus
+    UNDER_REVIEW; objeto com id, classId, state ACTIVE; localização
+    em merchantLocations (o campo locations é depreciado e não
+    dispara notificação de proximidade).
+    """
     import jwt as pyjwt
 
     # Valida emissor, JSON, client_email e chave carregável; qualquer
@@ -206,11 +238,23 @@ def google_save_url(settings: Settings, business: Business,
     service_account = load_google_service_account(
         settings.google_issuer_id, settings.google_service_account_path)
     issuer = settings.google_issuer_id.strip()
+    base_url = (base_url or "").rstrip("/")
     background = business.background_color or ""
     if not re.fullmatch(r"#[0-9a-fA-F]{6}", background):
         background = "#14532d"
-    class_id = f"{issuer}.{business.slug}-fidelidade"
-    object_id = f"{issuer}.{customer.card_code}"
+    # Identificador só com alfanuméricos, '.', '_' ou '-'.
+    class_suffix = re.sub(r"[^A-Za-z0-9._-]", "-", business.slug)
+    object_suffix = re.sub(r"[^A-Za-z0-9._-]", "-", customer.card_code)
+    class_id = f"{issuer}.{class_suffix}-fidelidade"
+    object_id = f"{issuer}.{object_suffix}"
+    merchant_locations = []
+    if (business.latitude is not None and business.longitude is not None
+            and -90 <= business.latitude <= 90
+            and -180 <= business.longitude <= 180):
+        merchant_locations.append({
+            "latitude": business.latitude,
+            "longitude": business.longitude,
+        })
     claims = {
         "iss": service_account["client_email"],
         "aud": "google",
@@ -222,13 +266,13 @@ def google_save_url(settings: Settings, business: Business,
                 "id": class_id,
                 "issuerName": business.name,
                 "programName": f"Fidelidade {business.name}",
+                "programLogo": _google_program_logo(business, base_url),
                 "reviewStatus": "UNDER_REVIEW",
                 "hexBackgroundColor": background,
-                "locations": ([{
-                    "latitude": business.latitude,
-                    "longitude": business.longitude,
-                }] if business.latitude is not None
-                    and business.longitude is not None else []),
+                "countryCode": "BR",
+                "accountNameLabel": "Cliente",
+                "accountIdLabel": "Código",
+                "merchantLocations": merchant_locations,
             }],
             "loyaltyObjects": [{
                 "id": object_id,
@@ -240,7 +284,11 @@ def google_save_url(settings: Settings, business: Business,
                     "label": "Pontos",
                     "balance": {"int": customer.points},
                 },
-                "barcode": {"type": "QR_CODE", "value": customer.card_code},
+                "barcode": {
+                    "type": "QR_CODE",
+                    "value": customer.card_code,
+                    "alternateText": customer.card_code,
+                },
                 "textModulesData": [{
                     "header": "Progresso",
                     "body": progress_text(business, customer),

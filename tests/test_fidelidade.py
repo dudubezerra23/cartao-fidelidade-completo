@@ -215,6 +215,65 @@ def test_google_wallet_save_url(tmp_path):
     assert loyalty_object["id"] == f"3388000000000000000.{code}"
     assert loyalty_object["classId"] == loyalty_class["id"]
     assert loyalty_object["accountName"] == "Ana Souza"
+    # Campos obrigatórios da documentação oficial do Google Wallet:
+    # programLogo na classe (sem ele o Google recusa com erro
+    # genérico), reviewStatus, cor hex e objeto completo.
+    assert loyalty_class["issuerName"]
+    assert loyalty_class["programName"]
+    assert loyalty_class["reviewStatus"] == "UNDER_REVIEW"
+    assert loyalty_class["hexBackgroundColor"].startswith("#")
+    # Loja de demonstração sem logomarca: ícone padrão público.
+    logo_uri = loyalty_class["programLogo"]["sourceUri"]["uri"]
+    assert logo_uri == "https://fidelidade.exemplo.com/static/favicon.png"
+    assert loyalty_class["programLogo"]["contentDescription"][
+        "defaultValue"]["language"] == "pt-BR"
+    assert claims["origins"] == ["https://fidelidade.exemplo.com"]
+    assert loyalty_object["state"] == "ACTIVE"
+    assert loyalty_object["loyaltyPoints"]["balance"]["int"] >= 0
+    assert loyalty_object["barcode"]["type"] == "QR_CODE"
+
+
+def test_google_wallet_program_logo_da_loja_e_localizacao(tmp_path):
+    # Com logomarca e localização, o programLogo aponta para a logo
+    # pública da loja e a proximidade vai em merchantLocations
+    # (locations é depreciado e não dispara notificação).
+    import jwt as pyjwt
+
+    key, service_account = _fake_google_service_account()
+    sa_path = tmp_path / "google.json"
+    sa_path.write_text(json.dumps(service_account))
+    settings = make_settings(tmp_path, google_issuer_id="3388000000000000000",
+                             google_service_account_path=str(sa_path))
+    client = TestClient(create_app(settings))
+    admin = login(client)
+    business = client.get("/api/businesses", headers=admin).json()[0]
+    body = {**business, "latitude": -12.97, "longitude": -38.50,
+            "background_color": "#7c2d12"}
+    assert client.patch(f"/api/businesses/{business['id']}",
+                        headers=admin, json=body).status_code == 200
+    sent = client.put(f"/api/businesses/{business['id']}/logo",
+                      headers=admin,
+                      json={"image_base64": _logo_base64()})
+    assert sent.status_code == 200, sent.text
+    card = signup(client)
+    code = card["customer"]["card_code"]
+    save_url = client.get(f"/api/cards/{code}/google").json()["save_url"]
+    token = save_url.rsplit("/", 1)[-1]
+    claims = pyjwt.decode(token, key.public_key(), algorithms=["RS256"],
+                          audience="google")
+    loyalty_class = claims["payload"]["loyaltyClasses"][0]
+    logo_uri = loyalty_class["programLogo"]["sourceUri"]["uri"]
+    assert logo_uri.startswith(
+        "https://fidelidade.exemplo.com/api/public/businesses/"
+        "acai-do-cais/logo?v=")
+    assert loyalty_class["hexBackgroundColor"] == "#7c2d12"
+    assert loyalty_class["merchantLocations"] == [
+        {"latitude": -12.97, "longitude": -38.50}]
+    assert "locations" not in loyalty_class
+    # A imagem do programLogo é pública, sem login.
+    path = logo_uri.removeprefix("https://fidelidade.exemplo.com")
+    assert client.get(path).status_code == 200
+    assert client.get("/static/favicon.png").status_code == 200
 
 
 def test_google_wallet_arquivo_com_bom_e_barra_n_literal(tmp_path):
