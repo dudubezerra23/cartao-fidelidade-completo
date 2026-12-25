@@ -164,9 +164,15 @@ No painel, **somente a conta ADM (dono)** vê e altera:
   não altera. Aceita PNG, JPG, WEBP e foto da galeria do
   celular (reduzida no navegador e conferida/redimensionada pelo
   servidor); SVG é recusado por segurança. A logomarca aparece no
-  topo do painel da loja, no lugar da estrela, e nas páginas do
-  cliente daquela loja (cadastro e cartão); remover volta para a
-  estrela padrão. Fica guardada no banco de dados, não em arquivo do
+  topo do painel da loja, no lugar da estrela, no **ícone da aba do
+  navegador** (favicon do painel e das páginas do cliente daquela
+  loja — cadastro e cartão, com o nome da loja no título da aba) e
+  nas páginas do cliente; remover volta para a estrela padrão, e
+  loja sem logomarca usa o ícone padrão do sistema (estrela em
+  fundo verde), nunca o globo genérico do navegador. Trocar ou
+  remover a logo atualiza o ícone da aba sem limpar cache (a URL da
+  imagem muda a cada troca); se a aba antiga insistir no ícone
+  velho, fechar e reabrir a aba resolve. Fica guardada no banco de dados, não em arquivo do
   servidor, então sobrevive a deploys e reinícios. As páginas do
   painel são servidas sem cache, para atualização aparecer no celular
   sem precisar limpar o cache do navegador.

@@ -1346,3 +1346,115 @@ def test_logomarca_aparece_obvia_e_sem_cache_velho(client, tmp_path):
     client2 = TestClient(create_app(make_settings(tmp_path)))
     assert client2.get(
         "/api/public/businesses/pizzaria-do-ze/logo").status_code == 200
+
+
+def test_icone_da_aba_e_a_logomarca_da_loja(client, tmp_path):
+    """Pedido de Eduardo em 2026-12-25: o ícone da aba do navegador
+    (favicon) é a logomarca da loja, não o globo genérico. Sem logo,
+    ícone padrão do sistema (estrela em fundo verde). ADM geral sem
+    loja vinculada usa o padrão, sem vazar logo de loja gerenciada."""
+    super_admin = login(client)  # ADM geral vinculado à loja demo
+    store_b = create_store(client, super_admin).json()
+    admin_b = login(client, "pizzariaze", "pizza12345")
+    client.post("/api/users", headers=admin_b, json={
+        "username": "caixapizza", "password": "caixa12345",
+        "role": "caixa"})
+    caixa_b = login(client, "caixapizza", "caixa12345")
+    demo = client.get("/api/businesses", headers=super_admin).json()[0]
+    card_b = client.post(
+        "/api/public/businesses/pizzaria-do-ze/signup",
+        json={"name": "Maria Pizza", "phone": "(71) 96666-3333",
+              "accept_terms": True}).json()
+    code_b = card_b["customer"]["card_code"]
+    padrao = "/static/favicon.svg?v=2026-12-25-icone-aba"
+
+    # Sem logo: todas as páginas abrem com o ícone padrão do sistema
+    # e /favicon.ico responde a estrela, nunca o globo genérico.
+    for path in ["/", "/admin", "/loja/pizzaria-do-ze",
+                 f"/cartao/{code_b}"]:
+        html = client.get(path).text
+        assert f'rel="icon" type="image/svg+xml" href="{padrao}"' in html
+        assert 'rel="apple-touch-icon"' in html
+    ico = client.get("/favicon.ico")
+    assert ico.status_code == 200
+    assert ico.headers["content-type"].startswith("image/png")
+    assert ico.content.startswith(b"\x89PNG")
+    assert client.get("/static/favicon.svg").status_code == 200
+    assert client.get("/static/favicon.png").status_code == 200
+    # Título da aba do cliente já traz o nome da loja.
+    assert "<title>Pizzaria do Zé — Meu cartão fidelidade</title>" \
+        in client.get("/loja/pizzaria-do-ze").text
+    assert "<title>Pizzaria do Zé — Meu cartão fidelidade</title>" \
+        in client.get(f"/cartao/{code_b}").text
+    # Painel troca o ícone pelo JavaScript a partir da loja do login
+    # (setFavicon em app.js, chamado no renderLogo).
+    assert "setFavicon(ownUrl||null)" in client.get("/admin").text
+    app_js = client.get("/static/app.js").text
+    assert "function setFavicon(url)" in app_js
+    assert padrao in app_js
+    assert "setFavicon(biz.logo_url||null)" in client.get(
+        "/loja/pizzaria-do-ze").text
+    assert "setFavicon(data.business.logo_url||null)" in client.get(
+        f"/cartao/{code_b}").text
+
+    # ADM da loja envia a logo: cadastro e cartão dela passam a
+    # referenciar a logo como ícone da aba (com ?v= da troca), e a
+    # outra loja continua no padrão.
+    sent = client.put(f"/api/businesses/{store_b['id']}/logo",
+                      headers=admin_b,
+                      json={"image_base64": _logo_base64()})
+    assert sent.status_code == 200, sent.text
+    logo_url = sent.json()["logo_url"]
+    for path in ["/loja/pizzaria-do-ze", f"/cartao/{code_b}"]:
+        html = client.get(path).text
+        assert f'rel="icon" href="{logo_url}"' in html
+        assert f'rel="apple-touch-icon" href="{logo_url}"' in html
+        assert padrao not in html
+    assert padrao in client.get("/loja/acai-do-cais").text
+    assert logo_url not in client.get("/loja/acai-do-cais").text
+    # Painel: quem está logado na loja recebe a logo_url dela para o
+    # favicon — inclusive o caixa, que vê mas não altera a logo.
+    assert client.get("/api/businesses", headers=admin_b
+                      ).json()[0]["logo_url"] == logo_url
+    assert client.get("/api/businesses", headers=caixa_b
+                      ).json()[0]["logo_url"] == logo_url
+    assert client.put(f"/api/businesses/{store_b['id']}/logo",
+                      headers=caixa_b,
+                      json={"image_base64": _logo_base64()}
+                      ).status_code == 403
+    # ADM geral vinculado a outra loja não recebe a logo alheia.
+    assert client.get("/api/businesses", headers=super_admin
+                      ).json()[0]["logo_url"] is None
+
+    # Trocar a logo muda a URL do ícone (sem limpar cache) e remover
+    # volta ao ícone padrão em todas as páginas da loja.
+    sent2 = client.put(f"/api/businesses/{store_b['id']}/logo",
+                       headers=admin_b,
+                       json={"image_base64": _logo_base64(
+                           color=(30, 30, 220, 255))})
+    assert sent2.status_code == 200, sent2.text
+    assert f'rel="icon" href="{sent2.json()["logo_url"]}"' in \
+        client.get("/loja/pizzaria-do-ze").text
+
+    # ADM geral sem loja vinculada: operacional vazio, sem logo de
+    # loja gerenciada para virar favicon dele.
+    assert client.request(
+        "DELETE", f"/api/super/businesses/{demo['id']}",
+        headers=super_admin,
+        json={"confirm": demo["slug"]}).status_code == 200
+    assert client.get("/api/auth/me", headers=super_admin
+                      ).json()["business_id"] is None
+    assert client.get("/api/businesses", headers=super_admin).json() == []
+    assert padrao in client.get("/admin").text
+
+    # Persiste após reiniciar e remover volta ao padrão.
+    client2 = TestClient(create_app(make_settings(tmp_path)))
+    assert sent2.json()["logo_url"] in client2.get(
+        "/loja/pizzaria-do-ze").text
+    admin_b2 = login(client2, "pizzariaze", "pizza12345")
+    assert client2.request(
+        "DELETE", f"/api/businesses/{store_b['id']}/logo",
+        headers=admin_b2).status_code == 200
+    html = client2.get("/loja/pizzaria-do-ze").text
+    assert f'rel="icon" type="image/svg+xml" href="{padrao}"' in html
+    assert "logo?v=" not in html

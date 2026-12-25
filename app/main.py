@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import calendar
 import hashlib
+import html as html_lib
 import io
 import re
 from datetime import datetime, timedelta, timezone
@@ -10,7 +11,8 @@ from pathlib import Path
 
 import qrcode
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import (FileResponse, HTMLResponse, JSONResponse,
+                               Response)
 from pydantic import BaseModel, Field
 from sqlalchemy import create_engine, delete, func, select
 from sqlalchemy.orm import Session, sessionmaker
@@ -212,7 +214,9 @@ def logo_url(business: Business) -> str | None:
     sem precisar limpar cache."""
     if not business.logo_image:
         return None
-    version = int(business.logo_updated_at.timestamp()) \
+    # Milissegundos: trocar a logo duas vezes seguidas também muda a
+    # URL, e o ícone da aba acompanha sem limpar cache.
+    version = int(business.logo_updated_at.timestamp() * 1000) \
         if business.logo_updated_at else 0
     return f"/api/public/businesses/{business.slug}/logo?v={version}"
 
@@ -656,17 +660,63 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def home():
         return FileResponse(STATIC_DIR / "index.html", headers=NO_CACHE)
 
+    @app.get("/favicon.ico")
+    def favicon_ico():
+        # Navegador pede /favicon.ico sozinho: responde o ícone
+        # padrão do sistema (estrela em fundo verde), nunca o globo
+        # genérico. Nas páginas da loja o <link rel="icon"> aponta
+        # para a logomarca dela e tem prioridade sobre este.
+        return FileResponse(STATIC_DIR / "favicon.png",
+                            media_type="image/png", headers=NO_CACHE)
+
     @app.get("/admin")
     def admin_page():
+        # O login fica no navegador, então quem troca o ícone da aba
+        # pela logomarca da loja vinculada é o JavaScript do painel
+        # (setFavicon em app.js); sem logo/loja fica o padrão.
         return FileResponse(STATIC_DIR / "admin.html", headers=NO_CACHE)
 
+    def store_page(filename: str, business) -> HTMLResponse:
+        """Página do cliente já abrindo com a cara da loja: ícone da
+        aba = logomarca dela (com ?v=, muda a cada troca) e título
+        com o nome da loja. Sem logo, fica o ícone padrão do
+        sistema que já vem no HTML."""
+        page = (STATIC_DIR / filename).read_text(encoding="utf-8")
+        if business is not None:
+            page = page.replace(
+                "<title>Meu cartão fidelidade</title>",
+                "<title>" + html_lib.escape(business.name)
+                + " — Meu cartão fidelidade</title>", 1)
+            url = logo_url(business)
+            if url:
+                page = page.replace(
+                    'href="/static/favicon.svg?v=2026-12-25-icone-aba"',
+                    f'href="{html_lib.escape(url, quote=True)}"', 1)
+                page = page.replace(
+                    'href="/static/favicon.png?v=2026-12-25-icone-aba"',
+                    f'href="{html_lib.escape(url, quote=True)}"', 1)
+                # A logo pode ser PNG/JPG/WEBP: sem type fixo de SVG.
+                page = page.replace(
+                    '<link rel="icon" type="image/svg+xml"',
+                    '<link rel="icon"', 1)
+        return HTMLResponse(page, headers=NO_CACHE)
+
     @app.get("/loja/{slug}")
-    def signup_page(slug: str):
-        return FileResponse(STATIC_DIR / "cadastro.html", headers=NO_CACHE)
+    def signup_page(slug: str, db: Session = Depends(get_db)):
+        business = db.scalar(select(Business).where(
+            Business.slug == slug, Business.active.is_(True)))
+        return store_page("cadastro.html", business)
 
     @app.get("/cartao/{card_code}")
-    def card_page(card_code: str):
-        return FileResponse(STATIC_DIR / "cartao.html", headers=NO_CACHE)
+    def card_page(card_code: str, db: Session = Depends(get_db)):
+        customer = db.scalar(select(Customer).where(
+            Customer.card_code == card_code.strip().upper(),
+            Customer.active.is_(True)))
+        business = (db.get(Business, customer.business_id)
+                    if customer is not None else None)
+        if business is not None and not business.active:
+            business = None
+        return store_page("cartao.html", business)
 
     @app.get("/static/{filename}")
     def static_file(filename: str):

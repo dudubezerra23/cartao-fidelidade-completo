@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Cartão Fidelidade — Painel da Loja</title>
-<link rel="stylesheet" href="/static/app.css?v=2026-12-25-logo-so-loja">
+<title>Cartão Fidelidade — Painel da Loja</title><link rel="icon" type="image/svg+xml" href="/static/favicon.svg?v=2026-12-25-icone-aba"><link rel="apple-touch-icon" href="/static/favicon.png?v=2026-12-25-icone-aba">
+<link rel="stylesheet" href="/static/app.css?v=2026-12-25-icone-aba">
 </head>
 <body>
 <div class="shell">
@@ -65,7 +65,7 @@
     <button type="button" id="logoToggleBtn" aria-expanded="true" aria-controls="logoCardBody">Minimizar ▴</button>
   </div>
   <div id="logoCardBody">
-  <p class="sub" id="logoForWho">Aparece no topo deste painel, no lugar da estrela, e nas páginas do cliente da loja. Sem logomarca, fica a estrela padrão.</p>
+  <p class="sub" id="logoForWho">Aparece no topo deste painel, no lugar da estrela, no ícone da aba do navegador e nas páginas do cliente da loja. Sem logomarca, fica a estrela padrão.</p>
   <div class="btn-row" style="margin-top:12px;align-items:center">
     <img class="logo-preview hidden" id="logoPreview" alt="Prévia da logomarca da loja">
     <span id="logoStarPreview" style="font-size:44px" title="Estrela padrão">⭐</span>
@@ -193,8 +193,8 @@
 <p class="footer-note">🔒 Nome e telefone dos clientes ficam criptografados no banco.</p>
 </div>
 
-<script src="/static/app.js?v=2026-12-25-logo-so-loja"></script>
-<script src="/static/jsQR.js?v=2026-12-25-logo-so-loja"></script>
+<script src="/static/app.js?v=2026-12-25-icone-aba"></script>
+<script src="/static/jsQR.js?v=2026-12-25-icone-aba"></script>
 <script>
 let me=null,business=null,customers=[];
 function showMsg(t,ok=true){$("#msg").textContent=t;$("#msg").className="msg "+(ok?"ok":"bad");if(ok)toast(t)}
@@ -478,8 +478,12 @@ function currentLogoTarget(){
 }
 function renderLogo(){
   // Estrela do topo vira a logomarca da loja do login; o cartão de
-  // edição é sempre o da própria loja.
+  // edição é sempre o da própria loja. O ícone da aba do navegador
+  // acompanha: logo da loja vinculada, ou o padrão do sistema para
+  // quem não tem logo/loja (ADM geral sem vínculo não usa logo de
+  // loja gerenciada).
   const ownUrl=business&&business.logo_url;
+  setFavicon(ownUrl||null);
   $("#brandLogo").innerHTML=ownUrl
     ?`<img src="${esc(ownUrl)}" alt="Logomarca da loja">`:"⭐";
   const preview=$("#previewLogoImg");
@@ -488,7 +492,8 @@ function renderLogo(){
   const target=currentLogoTarget();
   $("#logoForWho").textContent=target
     ?`Logomarca da loja ${target.name}: aparece no topo do painel `+
-     `dela, no lugar da estrela ⭐, e nas páginas do cliente dela. `+
+     `dela, no lugar da estrela ⭐, no ícone da aba do navegador `+
+     `e nas páginas do cliente dela. `+
      `Sem logomarca, fica a estrela padrão.`
     :"A logomarca é cuidada pelo ADM de cada loja, no painel dela.";
   const url=target&&target.logo_url;
