@@ -1,6 +1,6 @@
 <!doctype html><html lang="pt-BR"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Meu cartão fidelidade</title><link rel="icon" type="image/svg+xml" href="/static/favicon.svg?v=2026-12-25-icone-aba"><link rel="apple-touch-icon" href="/static/favicon.png?v=2026-12-25-icone-aba"><link rel="stylesheet" href="/static/app.css?v=2026-12-25-simbolo-pontos"></head>
+<title>Meu cartão fidelidade</title><link rel="icon" type="image/svg+xml" href="/static/favicon.svg?v=2026-12-25-icone-aba"><link rel="apple-touch-icon" href="/static/favicon.png?v=2026-12-25-icone-aba"><link rel="stylesheet" href="/static/app.css?v=2026-12-25-cores-logomarca-menu"></head>
 <body><main class="narrow" style="margin-top:5vh">
 <div class="loyalty-card" id="preview"><img class="store-logo hidden" id="storeLogo" alt="Logomarca da loja"><div id="storeName" style="font-weight:800;font-size:22px">Carregando…</div>
 <div class="sub" style="color:#d1fae5" id="storeInfo"></div>
@@ -19,16 +19,18 @@
 <span>Li e aceito o aviso de privacidade (LGPD) e os termos de responsabilidade acima.</span></label>
 <button class="primary" id="signupBtn" style="justify-content:center;font-size:17px;padding:14px">Criar meu cartão</button></form>
 <p class="msg" id="msg"></p><small>🔒 Seus dados ficam criptografados e são usados só para o programa de fidelidade.</small></section>
-</main><script src="/static/app.js?v=2026-12-25-simbolo-pontos"></script><script>
+</main><script src="/static/app.js?v=2026-12-25-cores-logomarca-menu"></script><script>
 const slug=location.pathname.split("/").pop();let biz=null;
 (async()=>{try{biz=await api("/api/public/businesses/"+encodeURIComponent(slug));
 $("#storeName").textContent=biz.name;
 document.title=biz.name+" — Meu cartão fidelidade";
 setFavicon(biz.logo_url||null);
+applyTheme(biz.theme||null);
 if(biz.logo_url){const logo=$("#storeLogo");logo.src=biz.logo_url;logo.classList.remove("hidden")}
 $("#storeInfo").textContent=`Junte ${biz.goal_points} pontos e ganhe ${biz.reward_label}. Você já começa com ${biz.welcome_points} ponto(s)!`;
 renderStamps($("#previewStamps"),biz.welcome_points,biz.goal_points,biz.strip_symbol);
 $("#preview").style.background=`linear-gradient(150deg, ${biz.background_color}, ${biz.background_color}dd)`;
+if(biz.foreground_color)$("#preview").style.color=biz.foreground_color;
 $("#termsBox").textContent=biz.terms_text||"";
 if(biz.inactivity_notice)$("#inactivityNotice").querySelector("span").textContent=biz.inactivity_notice;
 }catch(e){$("#storeName").textContent="Loja não encontrada";$("#signupBtn").disabled=true}})();

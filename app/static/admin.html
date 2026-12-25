@@ -4,17 +4,22 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Cartão Fidelidade — Painel da Loja</title><link rel="icon" type="image/svg+xml" href="/static/favicon.svg?v=2026-12-25-icone-aba"><link rel="apple-touch-icon" href="/static/favicon.png?v=2026-12-25-icone-aba">
-<link rel="stylesheet" href="/static/app.css?v=2026-12-25-simbolo-pontos">
+<link rel="stylesheet" href="/static/app.css?v=2026-12-25-cores-logomarca-menu">
 </head>
 <body>
 <div class="shell">
 <header class="topbar">
   <div class="brand"><button type="button" class="logo" id="brandLogo" title="Trocar a logomarca da loja" aria-label="Trocar a logomarca da loja">⭐</button>
     <div><h1>Painel da Loja</h1><p class="sub" id="who">Carregando…</p></div></div>
-  <div class="btn-row">
-    <button id="logoTopBtn" class="hidden">🖼 Logomarca</button>
-    <button id="refreshBtn">↻ Atualizar</button>
-    <button onclick="logout()">Sair</button>
+  <div class="menu-wrap">
+    <button id="menuBtn" aria-haspopup="menu" aria-expanded="false" aria-controls="menuPanel">☰ Menu</button>
+    <div class="menu-panel hidden" id="menuPanel" role="menu" aria-label="Menu do painel">
+      <button id="refreshBtn" role="menuitem">↻ Atualizar</button>
+      <button id="logoMenuBtn" class="hidden" role="menuitem">🖼 Logomarca</button>
+      <button id="designMenuBtn" class="hidden" role="menuitem">🎨 Design e cores</button>
+      <div class="menu-sep" aria-hidden="true"></div>
+      <button id="logoutBtn" role="menuitem">Sair</button>
+    </div>
   </div>
 </header>
 
@@ -146,8 +151,12 @@
 </section>
 
 <section class="card hidden" id="designCard">
-  <h2>🎨 Design do cartão da loja <small>(editável somente para você, ADM)</small></h2>
-  <p class="sub">Organize quando quiser: cores, texto do logo e símbolo dos carimbos. A logomarca fica no cartão 🖼 Logomarca da loja, no começo do painel. Vale para os próximos cartões gerados e atualizados na Carteira.</p>
+  <h2>🎨 Design e cores <small>(editável somente para você, ADM)</small></h2>
+  <p class="sub">Ao salvar a logomarca, o sistema reconhece as cores dela e pinta o painel e as páginas do cliente com a identidade da loja. Aqui você ajusta manualmente se quiser — ou volta às cores da logomarca com um toque. A logomarca fica no cartão 🖼 Logomarca da loja, no começo do painel.</p>
+  <p class="sub" id="themeStatus"></p>
+  <div class="btn-row" style="margin:10px 0">
+    <button type="button" id="themeFromLogoBtn">🖼 Usar cores da logomarca</button>
+  </div>
   <div class="loyalty-card" id="designPreview" style="margin:14px 0">
     <img class="store-logo hidden" id="previewLogoImg" alt="Logomarca da loja">
     <div id="previewLogo" style="font-weight:800;font-size:22px">Sua Loja</div>
@@ -157,11 +166,13 @@
   </div>
   <form id="designForm">
     <label class="grow">Texto do logo no cartão<input name="logo_text" placeholder="Ex.: Açaí do Cais"></label>
-    <label>Cor de fundo<input name="background_color" type="color"></label>
-    <label>Cor do texto<input name="foreground_color" type="color"></label>
-    <label>Cor dos rótulos<input name="label_color" type="color"></label>
+    <label>Cor principal das telas (botões)<input name="theme_primary" type="color"></label>
+    <label>Cor de fundo das telas<input name="theme_background" type="color"></label>
+    <label>Cor de fundo do cartão<input name="background_color" type="color"></label>
+    <label>Cor do texto do cartão<input name="foreground_color" type="color"></label>
+    <label>Cor dos rótulos do cartão<input name="label_color" type="color"></label>
     <label>Símbolo do carimbo<input name="strip_symbol" maxlength="2" placeholder="★"></label>
-    <button class="primary">Salvar design</button>
+    <button class="primary">Salvar design e cores</button>
   </form>
 </section>
 
@@ -193,7 +204,7 @@
 <p class="footer-note">🔒 Nome e telefone dos clientes ficam criptografados no banco.</p>
 </div>
 
-<script src="/static/app.js?v=2026-12-25-simbolo-pontos"></script>
+<script src="/static/app.js?v=2026-12-25-cores-logomarca-menu"></script>
 <script src="/static/jsQR.js?v=2026-12-25-icone-aba"></script>
 <script>
 let me=null,business=null,customers=[];
@@ -222,6 +233,9 @@ async function refresh(){
     $("#stIssued").textContent=summary.points_issued;
     $("#stRedeemed").textContent=summary.rewards_redeemed;
     business=businesses.find(b=>b.id===me.business_id)||null;
+    // Telas com as cores da loja (logomarca ou ajuste manual);
+    // sem loja/tema, cores padrão do sistema.
+    applyTheme(business?business.theme:null);
     customers=list;renderCustomers($("#search").value.trim().toLowerCase());
     if(business){
       const qr=await api(`/api/businesses/${business.slug}/register-qr`);
@@ -229,6 +243,10 @@ async function refresh(){
       const fill=(formId,keys)=>{const f=$(formId);for(const k of keys)if(f[k])f[k].value=business[k]??""};
       fill("#businessForm",["name","reward_label","goal_points","points_per_purchase","welcome_points"]);
       fill("#designForm",["logo_text","background_color","foreground_color","label_color","strip_symbol"]);
+      const theme=business.theme||{};
+      $("#designForm").theme_primary.value=theme.primary||"#1d7a4f";
+      $("#designForm").theme_background.value=theme.background||"#f6f2e9";
+      renderThemeStatus();
       fill("#locationForm",["latitude","longitude","max_distance_m","relevant_text"]);
       updateDesignPreview();renderLogo();
     }
@@ -540,8 +558,53 @@ function goToLogoEditor(){
   setLogoCollapsed(false);
   $("#logoCard").scrollIntoView({behavior:"smooth",block:"start"});
 }
-$("#logoTopBtn").addEventListener("click",()=>goToLogoEditor());
-$("#brandLogo").addEventListener("click",()=>$("#logoTopBtn").click());
+$("#logoMenuBtn").addEventListener("click",()=>goToLogoEditor());
+$("#brandLogo").addEventListener("click",()=>goToLogoEditor());
+function goToDesign(){
+  if(!business||!me||me.role==="caixa")return;
+  $("#designCard").classList.remove("hidden");
+  $("#designCard").scrollIntoView({behavior:"smooth",block:"start"});
+}
+$("#designMenuBtn").addEventListener("click",()=>goToDesign());
+// Menu único no topo: Atualizar, Logomarca, Design e cores e Sair
+// no mesmo lugar. Fecha ao escolher uma opção, tocar fora ou Esc.
+function setMenuOpen(open){
+  $("#menuPanel").classList.toggle("hidden",!open);
+  $("#menuBtn").setAttribute("aria-expanded",String(open));
+}
+$("#menuBtn").addEventListener("click",ev=>{
+  ev.stopPropagation();
+  setMenuOpen($("#menuPanel").classList.contains("hidden"));
+});
+$("#menuPanel").addEventListener("click",()=>setMenuOpen(false));
+document.addEventListener("click",ev=>{
+  if(!ev.target.closest(".menu-wrap"))setMenuOpen(false);
+});
+document.addEventListener("keydown",ev=>{
+  if(ev.key==="Escape")setMenuOpen(false);
+});
+$("#logoutBtn").addEventListener("click",()=>logout());
+function renderThemeStatus(){
+  const el=$("#themeStatus");if(!el||!business)return;
+  const source=business.theme_source||"padrao";
+  el.textContent=source==="logomarca"
+    ?"🎨 Cores atuais: automáticas, reconhecidas da logomarca da loja."
+    :source==="manual"
+    ?"🎨 Cores atuais: ajustadas manualmente por você. Toque em "+
+     "Usar cores da logomarca para voltar ao automático."
+    :"🎨 Cores atuais: padrão do sistema. Salve a logomarca para "+
+     "as telas ganharem as cores da loja.";
+  $("#themeFromLogoBtn").disabled=!business.has_logo;
+}
+$("#themeFromLogoBtn").addEventListener("click",async()=>{
+  if(!business)return;
+  try{
+    await api(`/api/businesses/${business.id}/theme/from-logo`,
+      {method:"POST"});
+    showMsg("Cores da logomarca aplicadas. 🎨");
+    refresh();
+  }catch(e){showMsg(e.message,false)}
+});
 $("#logoFile").addEventListener("change",async ev=>{
   const file=ev.target.files[0];pendingLogo=null;renderLogo();
   if(!file)return;
@@ -618,8 +681,9 @@ $("#logoSaveBtn").addEventListener("click",async()=>{
       business.logo_url=r.logo_url;business.has_logo=true}
     renderLogo();
     logoSay(`Logomarca da loja ${target.name} salva. 🖼 A estrela `+
-      `já virou a sua marca no painel e para os clientes.`,true);
-    showMsg("Logomarca salva. 🖼");
+      `já virou a sua marca e as telas ganharam as cores dela, `+
+      `no painel e para os clientes.`,true);
+    showMsg("Logomarca salva e cores aplicadas. 🖼🎨");
     refresh();
   }catch(e){
     logoSay("Não consegui salvar a logomarca: "+e.message+
@@ -654,7 +718,7 @@ $("#designForm").addEventListener("input",updateDesignPreview);
 $("#designForm").addEventListener("submit",async ev=>{ev.preventDefault();
   const body=Object.fromEntries(new FormData(ev.target));
   body.logo_text=body.logo_text||null;body.strip_symbol=body.strip_symbol||"★";
-  try{await saveBusiness(body,"Design salvo. 🎨 Os próximos cartões já saem assim.")}
+  try{await saveBusiness(body,"Design e cores salvos. 🎨 As telas já estão com as suas cores.")}
   catch(e){showMsg(e.message,false)}});
 $("#locationForm").addEventListener("submit",async ev=>{ev.preventDefault();
   const body=Object.fromEntries(new FormData(ev.target));
@@ -693,7 +757,11 @@ $("#refreshBtn").addEventListener("click",()=>{refresh();toast("Atualizado. ↻"
     // loja. ADM geral sem loja vinculada não vê o cartão, porque
     // cada loja cuida da própria marca.
     $("#logoCard").classList.remove("hidden");
-    $("#logoTopBtn").classList.remove("hidden");
+    // No menu único, Logomarca e Design e cores só aparecem para
+    // quem pode mexer: o ADM da própria loja. Caixa vê só
+    // Atualizar e Sair.
+    $("#logoMenuBtn").classList.remove("hidden");
+    $("#designMenuBtn").classList.remove("hidden");
   }
   if((me.role==="admin"||me.role==="superadmin")&&me.business_id)
     ["#settingsCard","#designCard","#locationCard","#alertsCard"]

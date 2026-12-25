@@ -156,7 +156,10 @@ Apple continua precisando do certificado Apple Developer.
 No painel, **somente a conta ADM (dono)** vê e altera:
 
 - **🖼 Logomarca da loja** — cartão próprio no começo do painel e
-  botão "🖼 Logomarca" no topo (a estrela também é clicável), com
+  opção "🖼 Logomarca" no **☰ Menu** único do topo do painel (a
+  estrela também é clicável). O menu reúne **↻ Atualizar**,
+  **🖼 Logomarca**, **🎨 Design e cores** e **Sair** no mesmo
+  lugar; o caixa vê só Atualizar e Sair. A seção da logomarca tem
   botão **Minimizar/Expandir** para recolher a seção (o estado fica
   lembrado no navegador do aparelho). Só o ADM da própria loja
   troca a marca dela: o ADM geral não altera a logomarca das lojas
@@ -176,8 +179,19 @@ No painel, **somente a conta ADM (dono)** vê e altera:
   servidor, então sobrevive a deploys e reinícios. As páginas do
   painel são servidas sem cache, para atualização aparecer no celular
   sem precisar limpar o cache do navegador.
-- **🎨 Design do cartão da loja** — texto do logo, cor de fundo, cor
-  do texto, cor dos rótulos e símbolo dos carimbos, com prévia ao vivo.
+- **🎨 Design e cores** — ao salvar a logomarca, o sistema reconhece
+  as cores dela e monta a paleta das telas (cor principal dos
+  botões/destaques, fundo, superfície e texto sempre legível, com
+  contraste garantido mesmo em logo muito clara ou muito escura),
+  valendo para o painel da loja e para as páginas do cliente
+  (cadastro e cartão), além das cores do cartão de pontos. Logo
+  escura gera telas escuras no tom dela; logo clara, fundo clarinho
+  no tom da cor principal. O ADM pode ajustar manualmente (cor
+  principal e fundo das telas, cores do cartão, texto do logo e
+  símbolo dos carimbos, com prévia ao vivo) e voltar às cores da
+  logomarca com o botão **🖼 Usar cores da logomarca**; remover a
+  logomarca volta ao tema padrão do sistema. A paleta fica guardada
+  no banco e sobrevive a deploys/reinícios; cada loja tem a sua.
 - **📍 Localização da loja** — latitude, longitude, raio de aviso em
   metros e o texto que aparece quando o cliente está perto. Tem botão
   "Usar minha localização atual" para preencher estando na loja.
@@ -273,3 +287,14 @@ cliente, o texto de progresso ficou só "Faltam X para <prêmio>!", sem
 a fileira pequena de símbolos que duplicava os carimbos grandes logo
 acima. A fileira continua no cartão salvo na carteira (Google/Apple
 Wallet), onde não há desenho grande.
+
+Atualização 2026-12-25 (cores da logomarca + menu único): ao salvar
+a logomarca, o sistema reconhece as cores dominantes dela e gera a
+paleta das telas — painel da loja e páginas do cliente (cadastro e
+cartão) com a mesma identidade, texto sempre legível com contraste
+garantido. O ADM da loja ajusta manualmente em 🎨 Design e cores e
+volta ao automático com 🖼 Usar cores da logomarca; remover a logo
+volta ao tema padrão. Loja que já tinha logomarca ganha a paleta na
+subida, sem reenviar a imagem. No topo do painel, os botões soltos
+viraram um ☰ Menu único com ↻ Atualizar, 🖼 Logomarca, 🎨 Design e
+cores e Sair (caixa vê só Atualizar e Sair).

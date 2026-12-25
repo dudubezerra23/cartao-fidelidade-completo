@@ -26,6 +26,21 @@ function renderStamps(el,points,goal,symbol){
 // tem uma; sem logo, o ícone padrão do sistema (estrela em fundo
 // verde). A URL da logo já vem com ?v= que muda a cada troca, então
 // o navegador busca o ícone novo sem limpar cache.
+// Tema de cores da loja: paleta reconhecida da logomarca (ou
+// ajustada manualmente pelo ADM) aplicada às telas — painel,
+// cadastro e cartão do cliente com a mesma identidade. Sem tema
+// (loja sem logomarca), volta às cores padrão do sistema.
+const THEME_VARS={background:"--bg",surface:"--surface",text:"--ink",
+  muted:"--muted",line:"--line",primary:"--green",
+  primary_dark:"--green-dark",on_primary:"--on-primary"};
+function applyTheme(theme){
+  const root=document.documentElement;
+  for(const key in THEME_VARS){
+    if(theme&&theme[key])root.style.setProperty(THEME_VARS[key],theme[key]);
+    else root.style.removeProperty(THEME_VARS[key]);
+  }
+  root.style.colorScheme=theme?(theme.dark?"dark":"light"):"";
+}
 const DEFAULT_FAVICON="/static/favicon.svg?v=2026-12-25-icone-aba";
 const DEFAULT_TOUCH_ICON="/static/favicon.png?v=2026-12-25-icone-aba";
 function setFavicon(url){

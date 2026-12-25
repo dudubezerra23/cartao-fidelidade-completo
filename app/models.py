@@ -71,6 +71,14 @@ class Business(Base):
         String(40), nullable=True)
     logo_updated_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True)
+    # Tema de cores das telas (painel + páginas do cliente), em JSON:
+    # gerado automaticamente das cores da logomarca ao salvar a logo,
+    # ou ajustado manualmente pelo ADM da loja no design. Fica no
+    # banco para sobreviver aos deploys do Render. NULL = tema
+    # padrão do sistema (loja sem logomarca).
+    theme_palette: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # padrao | logomarca | manual
+    theme_source: Mapped[str] = mapped_column(String(20), default="padrao")
     # Raio (metros) em que o cartão aparece na tela perto da loja
     max_distance_m: Mapped[int] = mapped_column(Integer, default=200)
     active: Mapped[bool] = mapped_column(Boolean, default=True)

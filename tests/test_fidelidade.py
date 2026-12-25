@@ -266,7 +266,12 @@ def test_google_wallet_program_logo_da_loja_e_localizacao(tmp_path):
     assert logo_uri.startswith(
         "https://fidelidade.exemplo.com/api/public/businesses/"
         "acai-do-cais/logo?v=")
-    assert loyalty_class["hexBackgroundColor"] == "#7c2d12"
+    # Ao salvar a logomarca, a cor do cartão passa a vir das cores
+    # dela (logo vermelha de teste), substituindo o ajuste anterior.
+    updated = client.get("/api/businesses", headers=admin).json()[0]
+    assert updated["theme_source"] == "logomarca"
+    assert loyalty_class["hexBackgroundColor"] == \
+        updated["background_color"] != "#7c2d12"
     assert loyalty_class["merchantLocations"] == [
         {"latitude": -12.97, "longitude": -38.50}]
     assert "locations" not in loyalty_class
@@ -383,7 +388,7 @@ def test_design_and_location_editable_only_by_admin(client):
     assert updated["max_distance_m"] == 300
     # Painel separa design e localização, só para o ADM.
     page = client.get("/admin").text
-    assert "Design do cartão da loja" in page
+    assert "Design e cores" in page
     assert "Localização da loja" in page
     assert "editável somente para você" in page
 
@@ -1287,8 +1292,12 @@ def test_logomarca_da_loja_envia_aparece_e_remove(client, tmp_path):
         "DELETE", f"/api/businesses/{store_b['id']}/logo",
         headers=admin_b2)
     assert removed.status_code == 200, removed.text
-    assert removed.json() == {"ok": True, "has_logo": False,
-                              "logo_url": None}
+    assert removed.json()["ok"] is True
+    assert removed.json()["has_logo"] is False
+    assert removed.json()["logo_url"] is None
+    # Remover a logo volta ao tema padrão do sistema.
+    assert removed.json()["theme"] is None
+    assert removed.json()["theme_source"] == "padrao"
     assert client2.get(
         "/api/public/businesses/pizzaria-do-ze/logo").status_code == 404
     assert client2.get(
@@ -1444,7 +1453,7 @@ def test_logomarca_aparece_obvia_e_sem_cache_velho(client, tmp_path):
     assert "app.js?v=" in html and "app.css?v=" in html
     # Botão óbvio no topo, estrela clicável e cartão próprio no
     # começo do painel (antes da grade operacional e dos clientes).
-    assert 'id="logoTopBtn"' in html and "🖼 Logomarca" in html
+    assert 'id="logoMenuBtn"' in html and "🖼 Logomarca" in html
     assert '<button type="button" class="logo" id="brandLogo"' in html
     assert 'id="logoCard"' in html
     assert html.index('id="logoCard"') < html.index('id="opsGrid"')
@@ -1844,11 +1853,11 @@ def test_simbolo_dos_carimbos_chega_as_paginas_do_cliente(client):
     assert "renderStamps" in cartao
     assert "data.business.strip_symbol" in cartao
     app_js = client.get(
-        "/static/app.js?v=2026-12-25-simbolo-pontos").text
+        "/static/app.js?v=2026-12-25-cores-logomarca-menu").text
     assert "function renderStamps" in app_js
     assert '"★":"☆"' not in app_js  # desenho fixo antigo sumiu
     # Fileira quebra em linhas: meta 10/15/20 não estoura o cartão.
-    css = client.get("/static/app.css?v=2026-12-25-simbolo-pontos").text
+    css = client.get("/static/app.css?v=2026-12-25-cores-logomarca-menu").text
     assert ".stamps{display:flex;flex-wrap:wrap" in css
     assert ".stamps .stamp.empty" in css
 
@@ -1878,3 +1887,216 @@ def test_simbolo_de_cada_loja_isolado(client):
     assert other["strip_symbol"] == "★"  # padrão, sem herdar o 🍔
     assert client.get("/api/public/businesses/acai-do-cais"
                       ).json()["strip_symbol"] == "🍔"
+
+
+def _logo_duas_cores_base64(fundo, destaque):
+    import base64 as _base64
+
+    from PIL import Image, ImageDraw
+    image = Image.new("RGB", (200, 200), fundo)
+    draw = ImageDraw.Draw(image)
+    draw.ellipse([50, 50, 150, 150], fill=destaque)
+    draw.rectangle([70, 160, 130, 180], fill=destaque)
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    return _base64.b64encode(buffer.getvalue()).decode()
+
+
+def _contraste(hex_a, hex_b):
+    def luminancia(hex_color):
+        canais = [int(hex_color[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+        canais = [c / 12.92 if c <= 0.03928
+                  else ((c + 0.055) / 1.055) ** 2.4 for c in canais]
+        return 0.2126 * canais[0] + 0.7152 * canais[1] + 0.0722 * canais[2]
+    clara, escura = sorted((luminancia(hex_a), luminancia(hex_b)),
+                           reverse=True)
+    return (clara + 0.05) / (escura + 0.05)
+
+
+def _assert_tema_legivel(theme):
+    assert theme and theme["primary"].startswith("#")
+    # Texto sempre legível no fundo e nos cartões; botão principal
+    # com texto legível em cima (WCAG AA).
+    assert _contraste(theme["text"], theme["background"]) >= 4.5
+    assert _contraste(theme["text"], theme["surface"]) >= 4.5
+    assert _contraste(theme["muted"], theme["background"]) >= 4.5
+    assert _contraste(theme["on_primary"], theme["primary"]) >= 4.5
+
+
+def test_cores_automaticas_da_logomarca_e_ajuste_manual(client, tmp_path):
+    super_admin = login(client)
+    store_b = create_store(client, super_admin).json()
+    admin_b = login(client, "pizzariaze", "pizza12345")
+    client.post("/api/users", headers=admin_b, json={
+        "username": "caixapizza", "password": "caixa12345",
+        "role": "caixa"})
+    caixa_b = login(client, "caixapizza", "caixa12345")
+    demo = client.get("/api/businesses", headers=super_admin).json()[0]
+
+    # Sem logomarca: tema padrão (None) no painel e para o cliente.
+    assert demo["theme"] is None and demo["theme_source"] == "padrao"
+    assert client.get(
+        "/api/public/businesses/pizzaria-do-ze").json()["theme"] is None
+
+    # Logo escura com dourado (tipo Lambuzzi): telas escuras, cor
+    # principal dourada e texto legível.
+    logo_escura = {"image_base64": _logo_duas_cores_base64(
+        (20, 16, 12), (212, 160, 32))}
+    sent = client.put(f"/api/businesses/{store_b['id']}/logo",
+                      headers=admin_b, json=logo_escura)
+    assert sent.status_code == 200, sent.text
+    theme = sent.json()["theme"]
+    assert sent.json()["theme_source"] == "logomarca"
+    assert theme["dark"] is True
+    _assert_tema_legivel(theme)
+    # Principal é o dourado da marca, não o fundo escuro.
+    r, g, b = (int(theme["primary"][i:i + 2], 16) for i in (1, 3, 5))
+    assert r > 150 and g > 100 and b < 90
+    # Fundo escuro no tom da logo.
+    assert _contraste(theme["background"], "#ffffff") > 10
+    # Vale no painel da loja, no cadastro e no cartão do cliente.
+    mine = client.get("/api/businesses", headers=admin_b).json()[0]
+    assert mine["theme"] == theme
+    assert mine["theme_source"] == "logomarca"
+    public_b = client.get("/api/public/businesses/pizzaria-do-ze").json()
+    assert public_b["theme"] == theme
+    card_b = client.post(
+        "/api/public/businesses/pizzaria-do-ze/signup",
+        json={"name": "Maria Pizza", "phone": "(71) 96666-3333",
+              "accept_terms": True}).json()
+    assert card_b["business"]["theme"] == theme
+    # Cartão de pontos acompanha: fundo escuro, texto legível.
+    assert _contraste(card_b["business"]["foreground_color"],
+                      card_b["business"]["background_color"]) >= 4.5
+    # Isolamento: a outra loja continua no padrão.
+    assert client.get(
+        "/api/public/businesses/acai-do-cais").json()["theme"] is None
+    # Páginas aplicam o tema da loja.
+    assert "applyTheme(biz.theme" in client.get(
+        "/loja/pizzaria-do-ze").text
+    assert "applyTheme(data.business.theme" in client.get(
+        f"/cartao/{card_b['customer']['card_code']}").text
+    assert "applyTheme(business?business.theme" in client.get(
+        "/admin").text
+    assert "function applyTheme" in client.get(
+        "/static/app.js?v=2026-12-25-cores-logomarca-menu").text
+
+    # Ajuste manual prevalece: ADM escolhe principal e fundo.
+    body = {**mine, "theme_primary": "#0057ff",
+            "theme_background": "#eef4ff"}
+    assert client.patch(f"/api/businesses/{store_b['id']}",
+                        headers=admin_b, json=body).status_code == 200
+    manual = client.get("/api/businesses", headers=admin_b).json()[0]
+    assert manual["theme_source"] == "manual"
+    assert manual["theme"]["dark"] is False
+    _assert_tema_legivel(manual["theme"])
+    assert client.get(
+        "/api/public/businesses/pizzaria-do-ze"
+    ).json()["theme"] == manual["theme"]
+    # Salvar regras sem mexer nas cores não desfaz o ajuste manual.
+    regras = {**manual, "goal_points": 9}
+    regras.pop("theme", None)
+    regras.pop("theme_source", None)
+    assert client.patch(f"/api/businesses/{store_b['id']}",
+                        headers=admin_b, json=regras).status_code == 200
+    assert client.get("/api/businesses", headers=admin_b
+                      ).json()[0]["theme_source"] == "manual"
+
+    # Caixa não ajusta cores nem volta ao automático (403).
+    assert client.patch(f"/api/businesses/{store_b['id']}",
+                        headers=caixa_b, json=body).status_code == 403
+    assert client.post(
+        f"/api/businesses/{store_b['id']}/theme/from-logo",
+        headers=caixa_b).status_code == 403
+    # ADM geral não mexe nas cores das lojas gerenciadas (403), só
+    # na loja vinculada ao login dele.
+    assert client.post(
+        f"/api/businesses/{store_b['id']}/theme/from-logo",
+        headers=super_admin).status_code == 403
+    assert client.patch(f"/api/businesses/{store_b['id']}",
+                        headers=super_admin, json=body).status_code == 403
+
+    # Voltar às cores da logomarca com um toque.
+    back = client.post(
+        f"/api/businesses/{store_b['id']}/theme/from-logo",
+        headers=admin_b)
+    assert back.status_code == 200, back.text
+    assert back.json()["theme_source"] == "logomarca"
+    assert back.json()["theme"] == theme
+
+    # Persiste após reiniciar (paleta no banco, não em arquivo).
+    client2 = TestClient(create_app(make_settings(tmp_path)))
+    admin_b2 = login(client2, "pizzariaze", "pizza12345")
+    persisted = client2.get("/api/businesses", headers=admin_b2).json()[0]
+    assert persisted["theme"] == theme
+    assert persisted["theme_source"] == "logomarca"
+
+    # Logo clara: telas claras, principal viva e texto legível.
+    logo_clara = {"image_base64": _logo_duas_cores_base64(
+        (255, 255, 255), (230, 30, 110))}
+    sent_light = client2.put(f"/api/businesses/{store_b['id']}/logo",
+                             headers=admin_b2, json=logo_clara)
+    assert sent_light.status_code == 200, sent_light.text
+    light_theme = sent_light.json()["theme"]
+    assert light_theme["dark"] is False
+    _assert_tema_legivel(light_theme)
+    assert _contraste(light_theme["background"], "#000000") > 10
+
+    # Remover a logomarca volta ao tema padrão em todo lugar.
+    removed = client2.request(
+        "DELETE", f"/api/businesses/{store_b['id']}/logo",
+        headers=admin_b2)
+    assert removed.status_code == 200, removed.text
+    assert removed.json()["theme"] is None
+    assert removed.json()["theme_source"] == "padrao"
+    assert client2.get(
+        "/api/public/businesses/pizzaria-do-ze").json()["theme"] is None
+    # Sem logo, voltar às cores dela é recusado com mensagem clara.
+    refused = client2.post(
+        f"/api/businesses/{store_b['id']}/theme/from-logo",
+        headers=admin_b2)
+    assert refused.status_code == 422
+    assert "logomarca" in refused.json()["detail"]
+
+
+def test_menu_unico_no_topo_do_painel(client):
+    html = client.get("/admin").text
+    # Um menu só no lugar dos botões soltos: Atualizar, Logomarca,
+    # Design e cores e Sair dentro dele.
+    assert 'id="menuBtn"' in html and "☰ Menu" in html
+    assert 'id="menuPanel"' in html and 'role="menu"' in html
+    assert 'aria-haspopup="menu"' in html
+    assert 'aria-expanded="false"' in html
+    for item in ('id="refreshBtn"', "↻ Atualizar",
+                 'id="logoMenuBtn"', "🖼 Logomarca",
+                 'id="designMenuBtn"', "🎨 Design e cores",
+                 'id="logoutBtn"', ">Sair<"):
+        assert item in html
+    # Todos dentro do painel do menu, na ordem pedida.
+    panel = html[html.index('id="menuPanel"'):]
+    assert panel.index("↻ Atualizar") < panel.index("🖼 Logomarca")
+    assert panel.index("🖼 Logomarca") < panel.index("🎨 Design e cores")
+    assert panel.index("🎨 Design e cores") < panel.index(">Sair<")
+    # Botões soltos antigos sumiram do topo.
+    assert 'id="logoTopBtn"' not in html
+    assert 'onclick="logout()"' not in html
+    # Logomarca/Design nascem escondidos e só são liberados para o
+    # ADM da própria loja; caixa vê só Atualizar e Sair.
+    assert 'id="logoMenuBtn" class="hidden"' in html
+    assert 'id="designMenuBtn" class="hidden"' in html
+    assert '$("#logoMenuBtn").classList.remove("hidden")' in html
+    assert '$("#designMenuBtn").classList.remove("hidden")' in html
+    # Menu fecha ao escolher, tocar fora ou apertar Esc; opções
+    # levam às seções e Sair/Atualizar continuam funcionando.
+    assert "setMenuOpen(false)" in html
+    assert 'ev.key==="Escape"' in html
+    assert "goToLogoEditor" in html and "goToDesign" in html
+    assert '$("#logoutBtn").addEventListener("click",()=>logout())' in html
+    assert '$("#refreshBtn").addEventListener("click"' in html
+    # Seção de design com ajuste manual e voltar ao automático.
+    assert "🎨 Design e cores" in html
+    assert 'name="theme_primary"' in html
+    assert 'name="theme_background"' in html
+    assert 'id="themeFromLogoBtn"' in html
+    assert "Usar cores da logomarca" in html
+    assert 'id="themeStatus"' in html

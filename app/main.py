@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import base64
 import calendar
+import colorsys
 import hashlib
 import html as html_lib
 import io
+import json
 import logging
 import re
 import threading
@@ -56,6 +58,10 @@ class BusinessIn(BaseModel):
     relevant_text: str = "Você tem pontos aqui! Passe para aproveitar."
     logo_text: str | None = None
     strip_symbol: str = "★"
+    # Ajuste manual das cores das telas (só o formulário de design
+    # envia; None = não mexer no tema atual).
+    theme_primary: str | None = None
+    theme_background: str | None = None
     max_distance_m: int = Field(default=200, ge=10, le=5000)
     # None = não mexer (formulários antigos não enviam este campo).
     active: bool | None = None
@@ -227,6 +233,233 @@ def logo_url(business: Business) -> str | None:
     return f"/api/public/businesses/{business.slug}/logo?v={version}"
 
 
+# ---------- tema de cores a partir da logomarca ----------
+# Ao salvar a logomarca, o sistema reconhece as cores dela e monta
+# a paleta das telas (painel da loja + cadastro/cartão do cliente):
+# cor principal (botões/destaques), fundo, superfície dos cartões,
+# texto e texto secundário — sempre com contraste legível, mesmo
+# se a logo for muito clara ou muito escura. O ADM da loja pode
+# ajustar manualmente no design e voltar às cores da logomarca com
+# um toque; remover a logo volta ao tema padrão do sistema.
+DEFAULT_CARD_COLORS = {"background_color": "#14532d",
+                       "foreground_color": "#ffffff",
+                       "label_color": "#bbf7d0"}
+
+
+def _hex_to_rgb(value: str) -> tuple[int, int, int] | None:
+    text = (value or "").strip().lstrip("#")
+    if len(text) == 3:
+        text = "".join(c * 2 for c in text)
+    if len(text) != 6:
+        return None
+    try:
+        return tuple(int(text[i:i + 2], 16) for i in (0, 2, 4))
+    except ValueError:
+        return None
+
+
+def _rgb_to_hex(rgb) -> str:
+    return "#" + "".join(
+        f"{max(0, min(255, round(c))):02x}" for c in rgb)
+
+
+def _luminance(rgb) -> float:
+    def channel(c):
+        c = c / 255
+        return c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4
+    r, g, b = (channel(c) for c in rgb)
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def _contrast(rgb_a, rgb_b) -> float:
+    light, dark = sorted((_luminance(rgb_a), _luminance(rgb_b)),
+                         reverse=True)
+    return (light + 0.05) / (dark + 0.05)
+
+
+def _with_lightness(rgb, lightness: float):
+    """Mesma cor (matiz/saturação), outra claridade (0..1)."""
+    h, _l, s = colorsys.rgb_to_hls(*(c / 255 for c in rgb))
+    r, g, b = colorsys.hls_to_rgb(h, max(0.0, min(1.0, lightness)), s)
+    return (r * 255, g * 255, b * 255)
+
+
+def _lightness(rgb) -> float:
+    return colorsys.rgb_to_hls(*(c / 255 for c in rgb))[1]
+
+
+def _saturation(rgb) -> float:
+    return colorsys.rgb_to_hls(*(c / 255 for c in rgb))[2]
+
+
+def _ensure_contrast(rgb, against, minimum: float = 4.5):
+    """Clareia ou escurece a cor até o contraste com `against`
+    ficar legível (WCAG AA para texto)."""
+    if _contrast(rgb, against) >= minimum:
+        return rgb
+    # Direção: afastar da claridade do fundo.
+    step = 0.04 if _luminance(against) < 0.18 else -0.04
+    current = rgb
+    for _ in range(30):
+        current = _with_lightness(
+            current, _lightness(current) + step)
+        if _contrast(current, against) >= minimum:
+            return current
+        if _lightness(current) <= 0.0 or _lightness(current) >= 1.0:
+            break
+    # Último recurso: preto ou branco, o que contrastar mais.
+    black, white = (0, 0, 0), (255, 255, 255)
+    return black if _contrast(black, against) >= _contrast(
+        white, against) else white
+
+
+def derive_palette(primary_rgb, background_rgb) -> dict:
+    """Paleta completa das telas a partir da cor principal e do
+    fundo escolhidos (pela logomarca ou pelo ajuste manual)."""
+    dark = _luminance(background_rgb) < 0.18
+    background = background_rgb
+    if dark:
+        surface = _with_lightness(
+            background, min(0.30, _lightness(background) + 0.07))
+        text_base = _with_lightness(primary_rgb, 0.94)
+    else:
+        surface = _with_lightness(
+            background, min(1.0, _lightness(background) + 0.04))
+        if _contrast(surface, background) < 1.05:
+            surface = (255, 255, 255)
+        text_base = _with_lightness(primary_rgb, 0.14)
+    text = _ensure_contrast(text_base, background)
+    text = _ensure_contrast(text, surface)
+    muted = _ensure_contrast(
+        _with_lightness(text, _lightness(text)
+                        + (-0.22 if dark else 0.22)), background)
+    muted = _ensure_contrast(muted, surface)
+    # Botão principal: cor da marca com texto legível em cima.
+    primary = _ensure_contrast(primary_rgb, background, minimum=3.0)
+    on_primary = max(((0, 0, 0), (255, 255, 255)),
+                     key=lambda c: _contrast(c, primary))
+    if _contrast(on_primary, primary) < 4.5:
+        primary = _ensure_contrast(primary, on_primary)
+    primary_dark = _with_lightness(
+        primary, _lightness(primary) + (0.10 if dark else -0.10))
+    line = _with_lightness(
+        background, _lightness(background) + (0.14 if dark else -0.12))
+    return {
+        "primary": _rgb_to_hex(primary),
+        "primary_dark": _rgb_to_hex(primary_dark),
+        "on_primary": _rgb_to_hex(on_primary),
+        "background": _rgb_to_hex(background),
+        "surface": _rgb_to_hex(surface),
+        "text": _rgb_to_hex(text),
+        "muted": _rgb_to_hex(muted),
+        "line": _rgb_to_hex(line),
+        "dark": dark,
+    }
+
+
+def card_colors_from_palette(palette: dict, primary_rgb,
+                             dominant_rgb) -> dict:
+    """Cores do cartão de pontos combinando com o tema: fundo
+    escuro da marca, texto legível e rótulo na cor de destaque."""
+    if palette["dark"]:
+        card_bg = _with_lightness(
+            dominant_rgb, max(0.08, min(0.20, _lightness(dominant_rgb))))
+    else:
+        card_bg = _ensure_contrast(
+            _with_lightness(primary_rgb,
+                            min(0.38, _lightness(primary_rgb))),
+            (255, 255, 255))
+    foreground = _ensure_contrast((255, 255, 255), card_bg)
+    label = _ensure_contrast(
+        _with_lightness(primary_rgb, 0.78 if palette["dark"] else 0.85),
+        card_bg, minimum=3.0)
+    return {"background_color": _rgb_to_hex(card_bg),
+            "foreground_color": _rgb_to_hex(foreground),
+            "label_color": _rgb_to_hex(label)}
+
+
+def palette_from_logo_bytes(image_bytes: bytes) -> tuple[dict, dict] | None:
+    """Reconhece as cores dominantes da logomarca e devolve
+    (paleta das telas, cores do cartão). None se não der para ler."""
+    from PIL import Image
+    try:
+        with Image.open(io.BytesIO(image_bytes)) as opened:
+            image = opened.convert("RGBA")
+    except Exception:
+        return None
+    image.thumbnail((160, 160))
+    buckets: dict[tuple, list] = {}
+    pixels = (image.get_flattened_data()
+              if hasattr(image, "get_flattened_data")
+              else image.getdata())
+    for r, g, b, a in pixels:
+        if a < 128:
+            continue  # transparente não é cor da marca
+        key = (r // 32, g // 32, b // 32)
+        bucket = buckets.setdefault(key, [0, 0, 0, 0])
+        bucket[0] += 1
+        bucket[1] += r
+        bucket[2] += g
+        bucket[3] += b
+    if not buckets:
+        return None
+    colors = []
+    for count, sr, sg, sb in buckets.values():
+        colors.append((count, (sr / count, sg / count, sb / count)))
+    colors.sort(key=lambda item: item[0], reverse=True)
+    dominant = colors[0][1]
+    # Cor principal: a cor viva mais presente (ex.: o dourado numa
+    # logo escura, o vermelho numa logo de fundo branco). Cor neutra
+    # (preto/branco/cinza) só vira principal se não houver cor viva.
+    def primary_score(item):
+        count, rgb = item
+        # "Viveza" da cor: distância entre o canal maior e o menor.
+        # Fundo preto/marrom escuro tem viveza quase zero, então o
+        # dourado da marca ganha mesmo ocupando menos área.
+        chroma = (max(rgb) - min(rgb)) / 255
+        return count * (0.05 + chroma ** 1.5)
+    primary = max(colors, key=primary_score)[1]
+    if _luminance(dominant) < 0.25:
+        # Logo escura: telas escuras no tom dela.
+        background = _with_lightness(
+            dominant, max(0.07, min(0.16, _lightness(dominant))))
+    else:
+        # Logo clara: fundo bem clarinho no tom da cor principal.
+        background = _with_lightness(primary, 0.96)
+        if _saturation(background) > 0.35:
+            h, _l, _s = colorsys.rgb_to_hls(
+                *(c / 255 for c in background))
+            r, g, b = colorsys.hls_to_rgb(h, 0.96, 0.35)
+            background = (r * 255, g * 255, b * 255)
+    palette = derive_palette(primary, background)
+    return palette, card_colors_from_palette(palette, primary, dominant)
+
+
+def business_theme(business: Business) -> dict | None:
+    """Paleta guardada da loja (ou None = tema padrão do sistema)."""
+    if not business.theme_palette:
+        return None
+    try:
+        palette = json.loads(business.theme_palette)
+    except (ValueError, TypeError):
+        return None
+    return palette if isinstance(palette, dict) else None
+
+
+def apply_logo_palette(business: Business, image_bytes: bytes) -> bool:
+    """Gera e guarda a paleta das cores da logomarca (telas +
+    cartão). Retorna False se a imagem não puder ser lida."""
+    result = palette_from_logo_bytes(image_bytes)
+    if result is None:
+        return False
+    palette, card_colors = result
+    business.theme_palette = json.dumps(palette)
+    business.theme_source = "logomarca"
+    for field_name, value in card_colors.items():
+        setattr(business, field_name, value)
+    return True
+
+
 # Versão do aviso de privacidade/termos mostrada no cadastro. Se o
 # texto mudar, troque a versão: o aceite de cada cliente guarda qual
 # versão ele aceitou e quando.
@@ -376,7 +609,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                  # estrela padrão, sem perder nada.
                                  ("logo_image", "TEXT"),
                                  ("logo_content_type", "VARCHAR(40)"),
-                                 ("logo_updated_at", "TIMESTAMP")]:
+                                 ("logo_updated_at", "TIMESTAMP"),
+                                 # Tema de cores das telas (aditiva):
+                                 # lojas existentes começam no padrão
+                                 # e quem já tem logo ganha a paleta
+                                 # dela na subida (abaixo).
+                                 ("theme_palette", "TEXT"),
+                                 ("theme_source",
+                                  "VARCHAR(20) DEFAULT 'padrao'")]:
                 if _name not in _existing:
                     _conn.execute(_text(
                         f"ALTER TABLE businesses ADD COLUMN {_name} {_type}"))
@@ -486,6 +726,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                 action="promoveu_adm_geral",
                                 detail=owner.username))
                 db.commit()
+        # Loja que já tinha logomarca antes desta função ganha a
+        # paleta das cores dela agora, sem precisar reenviar a logo.
+        # Quem ajustou manualmente não é tocado.
+        for business in db.scalars(select(Business).where(
+                Business.logo_image.is_not(None),
+                Business.theme_palette.is_(None))).all():
+            try:
+                apply_logo_palette(
+                    business, base64.b64decode(business.logo_image))
+            except Exception:
+                pass  # tema nunca pode derrubar a subida
+        db.commit()
         # Timer de inatividade na subida: quem venceu os 3 meses
         # enquanto o servidor dormia/estava desligado sai agora.
         purge_expired_customers(db)
@@ -599,6 +851,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                          "goal_points": business.goal_points,
                          "strip_symbol": business.strip_symbol or "★",
                          "logo_url": logo_url(business),
+                         "theme": business_theme(business),
                          "background_color": business.background_color,
                          "foreground_color": business.foreground_color},
             "customer": {"name": customer.name,
@@ -913,6 +1166,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 # Só o endereço da imagem, nunca a imagem em si aqui:
                 # o painel busca a logo pela rota própria da loja.
                 "has_logo": bool(b.logo_image), "logo_url": logo_url(b),
+                "theme": business_theme(b),
+                "theme_source": b.theme_source or "padrao",
                 "max_distance_m": b.max_distance_m, "active": b.active}
 
     @app.get("/api/businesses")
@@ -932,7 +1187,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         slug = _slugify(data.slug or data.name)
         if db.scalar(select(Business).where(Business.slug == slug)):
             raise HTTPException(409, "já existe loja com esse endereço (slug)")
-        fields = data.model_dump()
+        fields = data.model_dump(
+            exclude={"theme_primary", "theme_background"})
         if fields.get("active") is None:
             fields["active"] = True
         business = Business(**{**fields, "slug": slug})
@@ -983,7 +1239,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 409, "já existe usuário com esse nome; escolha outro "
                      "usuário para o ADM da loja")
         fields = data.model_dump(exclude={"admin_username",
-                                          "admin_password"})
+                                          "admin_password",
+                                          "theme_primary",
+                                          "theme_background"})
         fields["name"] = name
         if fields.get("active") is None:
             fields["active"] = True
@@ -1087,10 +1345,30 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if data.active is not None and data.active != business.active:
             raise HTTPException(
                 403, "ativar/desativar loja é na seção ADM geral")
-        for field_name, value in data.model_dump(exclude={"slug"}).items():
+        for field_name, value in data.model_dump(
+                exclude={"slug", "theme_primary",
+                         "theme_background"}).items():
             if field_name == "active" and value is None:
                 continue
             setattr(business, field_name, value)
+        # Ajuste manual das cores das telas (formulário de design):
+        # o ADM escolhe cor principal e fundo; o resto da paleta é
+        # derivado com contraste legível e passa a valer até ele
+        # voltar às cores da logomarca.
+        if data.theme_primary is not None or \
+                data.theme_background is not None:
+            current = business_theme(business) or {}
+            primary = _hex_to_rgb(data.theme_primary
+                                  or current.get("primary", ""))
+            background = _hex_to_rgb(data.theme_background
+                                     or current.get("background", ""))
+            if primary is None or background is None:
+                raise HTTPException(
+                    422, "cor inválida: escolha as cores no seletor "
+                         "de cores do design")
+            business.theme_palette = json.dumps(
+                derive_palette(primary, background))
+            business.theme_source = "manual"
         # Se a meta mudou, quem ficou a 2 pontos do prêmio gera alerta.
         db.flush()
         for customer in db.scalars(select(Customer).where(
@@ -1122,11 +1400,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         business.logo_image = base64.b64encode(image_bytes).decode()
         business.logo_content_type = content_type
         business.logo_updated_at = datetime.now(timezone.utc)
+        # As telas ganham as cores da marca: paleta reconhecida da
+        # logomarca (painel + páginas do cliente + cartão).
+        apply_logo_palette(business, image_bytes)
         audit(db, admin.username, "trocar_logomarca", business.name)
         db.commit()
         schedule_google_business_sync(db, business, request)
         return {"ok": True, "has_logo": True,
-                "logo_url": logo_url(business)}
+                "logo_url": logo_url(business),
+                "theme": business_theme(business),
+                "theme_source": business.theme_source}
 
     @app.delete("/api/businesses/{business_id}/logo")
     def remove_business_logo(business_id: int, request: Request,
@@ -1140,10 +1423,47 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         business.logo_image = None
         business.logo_content_type = None
         business.logo_updated_at = datetime.now(timezone.utc)
+        # Sem logomarca, as telas voltam ao tema padrão do sistema.
+        business.theme_palette = None
+        business.theme_source = "padrao"
+        for field_name, value in DEFAULT_CARD_COLORS.items():
+            setattr(business, field_name, value)
         audit(db, admin.username, "remover_logomarca", business.name)
         db.commit()
         schedule_google_business_sync(db, business, request)
-        return {"ok": True, "has_logo": False, "logo_url": None}
+        return {"ok": True, "has_logo": False, "logo_url": None,
+                "theme": None, "theme_source": "padrao"}
+
+    @app.post("/api/businesses/{business_id}/theme/from-logo")
+    def theme_from_logo(business_id: int, request: Request,
+                        db: Session = Depends(get_db),
+                        admin: User = Depends(require_admin)):
+        """Volta às cores automáticas da logomarca, desfazendo o
+        ajuste manual. Mesma regra da logomarca: só o ADM da
+        própria loja (ADM geral só na loja vinculada a ele)."""
+        business = db.get(Business, business_id)
+        if business is None:
+            raise HTTPException(404, "loja não encontrada")
+        ensure_logo_access(admin, business.id)
+        if not business.logo_image:
+            raise HTTPException(
+                422, "esta loja ainda não tem logomarca: salve a "
+                     "logomarca primeiro para usar as cores dela")
+        try:
+            image_bytes = base64.b64decode(business.logo_image)
+        except Exception:
+            raise HTTPException(
+                422, "não consegui ler a logomarca salva; envie a "
+                     "logomarca de novo")
+        if not apply_logo_palette(business, image_bytes):
+            raise HTTPException(
+                422, "não consegui reconhecer as cores da logomarca; "
+                     "envie a logomarca de novo")
+        audit(db, admin.username, "cores_da_logomarca", business.name)
+        db.commit()
+        schedule_google_business_sync(db, business, request)
+        return {"ok": True, "theme": business_theme(business),
+                "theme_source": business.theme_source}
 
     @app.get("/api/public/businesses/{slug}/logo")
     def public_business_logo(slug: str, request: Request,
@@ -1195,6 +1515,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "strip_symbol": business.strip_symbol or "★",
                 "welcome_points": business.welcome_points,
                 "logo_url": logo_url(business),
+                "theme": business_theme(business),
                 "background_color": business.background_color,
                 "foreground_color": business.foreground_color,
                 "inactivity_months": INACTIVITY_MONTHS,
