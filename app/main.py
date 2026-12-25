@@ -313,6 +313,25 @@ def _ensure_contrast(rgb, against, minimum: float = 4.5):
         white, against) else white
 
 
+def _card_surface(background_rgb, surface_rgb, dark: bool):
+    """Superfície da caixa do cartão do cliente (nome da loja,
+    pontos, carimbos e "Faltam X para..."): visivelmente mais
+    clara que o fundo da página, para a caixa não se misturar com
+    ele. Tema escuro: tom da loja bem mais claro que o fundo e que
+    a superfície comum. Tema claro: branco, com a borda do CSS
+    separando do fundo clarinho."""
+    if not dark:
+        return (255, 255, 255)
+    card = _with_lightness(
+        background_rgb,
+        min(0.36, max(_lightness(background_rgb) + 0.16,
+                      _lightness(surface_rgb) + 0.09)))
+    while _contrast(card, background_rgb) < 1.45 and \
+            _lightness(card) < 0.42:
+        card = _with_lightness(card, _lightness(card) + 0.03)
+    return card
+
+
 def derive_palette(primary_rgb, background_rgb) -> dict:
     """Paleta completa das telas a partir da cor principal e do
     fundo escolhidos (pela logomarca ou pelo ajuste manual)."""
@@ -344,12 +363,18 @@ def derive_palette(primary_rgb, background_rgb) -> dict:
         primary, _lightness(primary) + (0.10 if dark else -0.10))
     line = _with_lightness(
         background, _lightness(background) + (0.14 if dark else -0.12))
+    # Caixa do cartão do cliente mais clara que o fundo da página,
+    # com texto legível em cima dela.
+    card_surface = _card_surface(background, surface, dark)
+    card_surface_text = _ensure_contrast(text, card_surface)
     return {
         "primary": _rgb_to_hex(primary),
         "primary_dark": _rgb_to_hex(primary_dark),
         "on_primary": _rgb_to_hex(on_primary),
         "background": _rgb_to_hex(background),
         "surface": _rgb_to_hex(surface),
+        "card_surface": _rgb_to_hex(card_surface),
+        "card_surface_text": _rgb_to_hex(card_surface_text),
         "text": _rgb_to_hex(text),
         "muted": _rgb_to_hex(muted),
         "line": _rgb_to_hex(line),
@@ -436,14 +461,30 @@ def palette_from_logo_bytes(image_bytes: bytes) -> tuple[dict, dict] | None:
 
 
 def business_theme(business: Business) -> dict | None:
-    """Paleta guardada da loja (ou None = tema padrão do sistema)."""
+    """Paleta guardada da loja (ou None = tema padrão do sistema).
+    Paleta salva antes da caixa clara do cartão ganha a superfície
+    dela derivada aqui, sem precisar reenviar a logomarca."""
     if not business.theme_palette:
         return None
     try:
         palette = json.loads(business.theme_palette)
     except (ValueError, TypeError):
         return None
-    return palette if isinstance(palette, dict) else None
+    if not isinstance(palette, dict):
+        return None
+    if not palette.get("card_surface") or \
+            not palette.get("card_surface_text"):
+        background = _hex_to_rgb(palette.get("background", ""))
+        surface = _hex_to_rgb(palette.get("surface", "")) or background
+        text = _hex_to_rgb(palette.get("text", ""))
+        if background is not None and text is not None:
+            card_surface = _card_surface(
+                background, surface, bool(palette.get("dark")))
+            palette = {**palette,
+                       "card_surface": _rgb_to_hex(card_surface),
+                       "card_surface_text": _rgb_to_hex(
+                           _ensure_contrast(text, card_surface))}
+    return palette
 
 
 def apply_logo_palette(business: Business, image_bytes: bytes) -> bool:

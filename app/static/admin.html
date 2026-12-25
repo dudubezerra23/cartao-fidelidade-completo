@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Cartão Fidelidade — Painel da Loja</title><link rel="icon" type="image/svg+xml" href="/static/favicon.svg?v=2026-12-25-icone-aba"><link rel="apple-touch-icon" href="/static/favicon.png?v=2026-12-25-icone-aba">
-<link rel="stylesheet" href="/static/app.css?v=2026-12-25-cores-logomarca-menu">
+<link rel="stylesheet" href="/static/app.css?v=2026-12-25-caixa-cliente-minimizar-design">
 </head>
 <body>
 <div class="shell">
@@ -151,7 +151,11 @@
 </section>
 
 <section class="card hidden" id="designCard">
-  <h2>🎨 Design e cores <small>(editável somente para você, ADM)</small></h2>
+  <div class="btn-row" style="justify-content:space-between">
+    <h2>🎨 Design e cores <small>(editável somente para você, ADM)</small></h2>
+    <button type="button" id="designToggleBtn" aria-expanded="true" aria-controls="designCardBody">Minimizar ▴</button>
+  </div>
+  <div id="designCardBody">
   <p class="sub">Ao salvar a logomarca, o sistema reconhece as cores dela e pinta o painel e as páginas do cliente com a identidade da loja. Aqui você ajusta manualmente se quiser — ou volta às cores da logomarca com um toque. A logomarca fica no cartão 🖼 Logomarca da loja, no começo do painel.</p>
   <p class="sub" id="themeStatus"></p>
   <div class="btn-row" style="margin:10px 0">
@@ -168,12 +172,13 @@
     <label class="grow">Texto do logo no cartão<input name="logo_text" placeholder="Ex.: Açaí do Cais"></label>
     <label>Cor principal das telas (botões)<input name="theme_primary" type="color"></label>
     <label>Cor de fundo das telas<input name="theme_background" type="color"></label>
-    <label>Cor de fundo do cartão<input name="background_color" type="color"></label>
-    <label>Cor do texto do cartão<input name="foreground_color" type="color"></label>
-    <label>Cor dos rótulos do cartão<input name="label_color" type="color"></label>
+    <label>Cor de fundo do cartão na Carteira<input name="background_color" type="color"></label>
+    <label>Cor do texto do cartão na Carteira<input name="foreground_color" type="color"></label>
+    <label>Cor dos rótulos do cartão na Carteira<input name="label_color" type="color"></label>
     <label>Símbolo do carimbo<input name="strip_symbol" maxlength="2" placeholder="★"></label>
     <button class="primary">Salvar design e cores</button>
   </form>
+  </div>
 </section>
 
 <section class="card hidden" id="locationCard">
@@ -204,7 +209,7 @@
 <p class="footer-note">🔒 Nome e telefone dos clientes ficam criptografados no banco.</p>
 </div>
 
-<script src="/static/app.js?v=2026-12-25-cores-logomarca-menu"></script>
+<script src="/static/app.js?v=2026-12-25-caixa-cliente-minimizar-design"></script>
 <script src="/static/jsQR.js?v=2026-12-25-icone-aba"></script>
 <script>
 let me=null,business=null,customers=[];
@@ -560,9 +565,32 @@ function goToLogoEditor(){
 }
 $("#logoMenuBtn").addEventListener("click",()=>goToLogoEditor());
 $("#brandLogo").addEventListener("click",()=>goToLogoEditor());
+const DESIGN_COLLAPSED_KEY="fidelidade.designCardMinimized";
+function setDesignCollapsed(collapsed,remember=true){
+  $("#designCardBody").classList.toggle("hidden",collapsed);
+  const btn=$("#designToggleBtn");
+  btn.setAttribute("aria-expanded",String(!collapsed));
+  btn.textContent=collapsed?"Expandir ▾":"Minimizar ▴";
+  if(remember){
+    try{localStorage.setItem(DESIGN_COLLAPSED_KEY,collapsed?"1":"0")}
+    catch(e){}
+  }
+}
+(function initDesignCollapsed(){
+  // Primeira vez neste aparelho: seção expandida, para achar as
+  // opções. Depois vale o que a pessoa escolher, lembrado aqui.
+  let saved=null;
+  try{saved=localStorage.getItem(DESIGN_COLLAPSED_KEY)}catch(e){}
+  if(saved==="1"||saved==="0")setDesignCollapsed(saved==="1",false);
+})();
+$("#designToggleBtn").addEventListener("click",()=>{
+  const collapsed=$("#designCardBody").classList.contains("hidden");
+  setDesignCollapsed(!collapsed);
+});
 function goToDesign(){
   if(!business||!me||me.role==="caixa")return;
   $("#designCard").classList.remove("hidden");
+  setDesignCollapsed(false);
   $("#designCard").scrollIntoView({behavior:"smooth",block:"start"});
 }
 $("#designMenuBtn").addEventListener("click",()=>goToDesign());
@@ -707,9 +735,16 @@ $("#logoRemoveBtn").addEventListener("click",async()=>{
 });
 function updateDesignPreview(){
   const f=$("#designForm");if(!f||!business)return;
-  const bg=f.background_color.value||business.background_color;
-  $("#designPreview").style.background=`linear-gradient(150deg, ${bg}, ${bg}dd)`;
-  $("#designPreview").style.color=f.foreground_color.value||"#ffffff";
+  // Prévia igual à caixa que o cliente vê: com tema da loja, a
+  // superfície clara da paleta; sem tema, a cor do cartão do
+  // formulário (a mesma da Carteira do celular).
+  if(business.theme&&business.theme.card_surface){
+    paintLoyaltyCard($("#designPreview"),business);
+  }else{
+    const bg=f.background_color.value||business.background_color;
+    $("#designPreview").style.background=`linear-gradient(150deg, ${bg}, ${bg}dd)`;
+    $("#designPreview").style.color=f.foreground_color.value||"#ffffff";
+  }
   $("#previewLogo").textContent=f.logo_text.value||business.name;
   renderStamps($("#previewStamps"),8,10,f.strip_symbol.value||"★");
   $("#previewProgress").textContent=`Faltam 2 para ${business.reward_label}`;

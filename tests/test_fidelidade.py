@@ -1853,11 +1853,11 @@ def test_simbolo_dos_carimbos_chega_as_paginas_do_cliente(client):
     assert "renderStamps" in cartao
     assert "data.business.strip_symbol" in cartao
     app_js = client.get(
-        "/static/app.js?v=2026-12-25-cores-logomarca-menu").text
+        "/static/app.js?v=2026-12-25-caixa-cliente-minimizar-design").text
     assert "function renderStamps" in app_js
     assert '"★":"☆"' not in app_js  # desenho fixo antigo sumiu
     # Fileira quebra em linhas: meta 10/15/20 não estoura o cartão.
-    css = client.get("/static/app.css?v=2026-12-25-cores-logomarca-menu").text
+    css = client.get("/static/app.css?v=2026-12-25-caixa-cliente-minimizar-design").text
     assert ".stamps{display:flex;flex-wrap:wrap" in css
     assert ".stamps .stamp.empty" in css
 
@@ -1913,6 +1913,13 @@ def _contraste(hex_a, hex_b):
     return (clara + 0.05) / (escura + 0.05)
 
 
+def _luminancia(hex_color):
+    canais = [int(hex_color[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+    canais = [c / 12.92 if c <= 0.03928
+              else ((c + 0.055) / 1.055) ** 2.4 for c in canais]
+    return 0.2126 * canais[0] + 0.7152 * canais[1] + 0.0722 * canais[2]
+
+
 def _assert_tema_legivel(theme):
     assert theme and theme["primary"].startswith("#")
     # Texto sempre legível no fundo e nos cartões; botão principal
@@ -1921,6 +1928,16 @@ def _assert_tema_legivel(theme):
     assert _contraste(theme["text"], theme["surface"]) >= 4.5
     assert _contraste(theme["muted"], theme["background"]) >= 4.5
     assert _contraste(theme["on_primary"], theme["primary"]) >= 4.5
+    # Caixa do cartão do cliente visivelmente mais clara que o
+    # fundo da página, sem se misturar com ele, e texto legível
+    # em cima dela — nos temas escuro e claro.
+    assert _luminancia(theme["card_surface"]) > \
+        _luminancia(theme["background"])
+    if theme["dark"]:
+        assert _contraste(theme["card_surface"],
+                          theme["background"]) >= 1.4
+    assert _contraste(theme["card_surface_text"],
+                      theme["card_surface"]) >= 4.5
 
 
 def test_cores_automaticas_da_logomarca_e_ajuste_manual(client, tmp_path):
@@ -1979,7 +1996,7 @@ def test_cores_automaticas_da_logomarca_e_ajuste_manual(client, tmp_path):
     assert "applyTheme(business?business.theme" in client.get(
         "/admin").text
     assert "function applyTheme" in client.get(
-        "/static/app.js?v=2026-12-25-cores-logomarca-menu").text
+        "/static/app.js?v=2026-12-25-caixa-cliente-minimizar-design").text
 
     # Ajuste manual prevalece: ADM escolhe principal e fundo.
     body = {**mine, "theme_primary": "#0057ff",
@@ -2100,3 +2117,86 @@ def test_menu_unico_no_topo_do_painel(client):
     assert 'id="themeFromLogoBtn"' in html
     assert "Usar cores da logomarca" in html
     assert 'id="themeStatus"' in html
+
+
+def test_caixa_do_cliente_mais_clara_e_minimizar_design(client, tmp_path):
+    super_admin = login(client)
+    store_b = create_store(client, super_admin).json()
+    admin_b = login(client, "pizzariaze", "pizza12345")
+
+    # Logo escura: a caixa do cartão do cliente nasce mais clara
+    # que o fundo da página (não se mistura com ele).
+    logo_escura = {"image_base64": _logo_duas_cores_base64(
+        (20, 16, 12), (212, 160, 32))}
+    sent = client.put(f"/api/businesses/{store_b['id']}/logo",
+                      headers=admin_b, json=logo_escura)
+    assert sent.status_code == 200, sent.text
+    theme = sent.json()["theme"]
+    _assert_tema_legivel(theme)
+    assert _contraste(theme["card_surface"],
+                      theme["background"]) >= 1.4
+
+    # Paleta salva antes desta função (sem a superfície da caixa,
+    # como a loja já no ar): ganha a caixa clara ao ser lida, sem
+    # reenviar a logomarca e sem perder o resto do tema.
+    raw = sqlite3.connect(tmp_path / "fidelidade.db")
+    palette = json.loads(raw.execute(
+        "SELECT theme_palette FROM businesses WHERE slug=?",
+        ("pizzaria-do-ze",)).fetchone()[0])
+    palette.pop("card_surface")
+    palette.pop("card_surface_text")
+    raw.execute("UPDATE businesses SET theme_palette=? WHERE slug=?",
+                (json.dumps(palette), "pizzaria-do-ze"))
+    raw.commit()
+    raw.close()
+    client2 = TestClient(create_app(make_settings(tmp_path)))
+    public_b = client2.get(
+        "/api/public/businesses/pizzaria-do-ze").json()
+    # (pode diferir 1 tom pelo arredondamento do hexadecimal)
+    assert public_b["theme"]["card_surface"] != \
+        public_b["theme"]["background"]
+    _assert_tema_legivel(public_b["theme"])
+
+    # Cadastro e cartão do cliente pintam a caixa com a superfície
+    # clara da paleta; a prévia do painel acompanha.
+    cadastro = client2.get("/loja/pizzaria-do-ze").text
+    assert "paintLoyaltyCard($(\"#preview\"),biz)" in cadastro
+    assert "#d1fae5" not in cadastro
+    card = client2.post(
+        "/api/public/businesses/pizzaria-do-ze/signup",
+        json={"name": "Maria Pizza", "phone": "(71) 96666-3333",
+              "accept_terms": True}).json()
+    cartao = client2.get(
+        f"/cartao/{card['customer']['card_code']}").text
+    assert "paintLoyaltyCard($(\"#card\"),data.business)" in cartao
+    app_js = client2.get(
+        "/static/app.js?v=2026-12-25-caixa-cliente-minimizar-design"
+    ).text
+    assert "function paintLoyaltyCard" in app_js
+    assert "theme.card_surface" in app_js
+    css = client2.get(
+        "/static/app.css?v=2026-12-25-caixa-cliente-minimizar-design"
+    ).text
+    # Borda e sombra separam a caixa do fundo nos dois temas, e a
+    # fileira de carimbos continua quebrando em linhas.
+    assert ".loyalty-card{" in css and "border:1.5px solid" in css
+    assert ".stamps{display:flex;flex-wrap:wrap" in css
+
+    # Minimizar/Expandir na seção de design, igual ao da
+    # logomarca: botão acessível, estado lembrado no aparelho e o
+    # item do menu expandindo a seção antes de rolar até ela.
+    html = client2.get("/admin").text
+    assert 'id="designToggleBtn"' in html
+    assert 'aria-controls="designCardBody"' in html
+    assert 'id="designCardBody"' in html
+    assert "fidelidade.designCardMinimized" in html
+    assert "function setDesignCollapsed" in html
+    assert "localStorage.setItem(DESIGN_COLLAPSED_KEY" in html
+    assert "localStorage.getItem(DESIGN_COLLAPSED_KEY)" in html
+    go_to_design = html[html.index("function goToDesign"):]
+    assert "setDesignCollapsed(false)" in go_to_design[:300]
+    # Permissões intactas: design nasce escondido e só é liberado
+    # para o ADM da própria loja; caixa nem vê a seção nem a opção.
+    assert 'id="designCard" class="hidden"' in html or \
+        'class="card hidden" id="designCard"' in html
+    assert 'id="designMenuBtn" class="hidden"' in html

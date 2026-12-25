@@ -191,7 +191,14 @@ No painel, **somente a conta ADM (dono)** vê e altera:
   símbolo dos carimbos, com prévia ao vivo) e voltar às cores da
   logomarca com o botão **🖼 Usar cores da logomarca**; remover a
   logomarca volta ao tema padrão do sistema. A paleta fica guardada
-  no banco e sobrevive a deploys/reinícios; cada loja tem a sua.
+  no banco e sobrevive a deploys/reinícios; cada loja tem a sua. A
+  caixa do cartão do cliente (nome da loja, pontos, carimbos e
+  "Faltam X para...") usa uma superfície visivelmente mais clara
+  que o fundo da página, com borda e sombra, para não se misturar
+  com ele — vale também para loja que já tinha paleta salva, sem
+  reenviar a logomarca. A seção tem botão **Minimizar/Expandir**
+  igual ao da logomarca, com o estado lembrado no aparelho; o item
+  **🎨 Design e cores** do menu expande a seção e rola até ela.
 - **📍 Localização da loja** — latitude, longitude, raio de aviso em
   metros e o texto que aparece quando o cliente está perto. Tem botão
   "Usar minha localização atual" para preencher estando na loja.
@@ -298,3 +305,12 @@ volta ao tema padrão. Loja que já tinha logomarca ganha a paleta na
 subida, sem reenviar a imagem. No topo do painel, os botões soltos
 viraram um ☰ Menu único com ↻ Atualizar, 🖼 Logomarca, 🎨 Design e
 cores e Sair (caixa vê só Atualizar e Sair).
+
+Atualização 2026-12-25 (caixa do cliente + minimizar design): a caixa
+do cartão do cliente (nome da loja, pontos, carimbos e "Faltam X
+para...") ganhou superfície visivelmente mais clara que o fundo da
+página, com borda e sombra, nos temas escuro e claro e também para
+loja que já tinha paleta salva, sem reenviar a logomarca. A seção
+🎨 Design e cores ganhou botão Minimizar/Expandir igual ao da
+logomarca, com estado lembrado no aparelho; o item do ☰ Menu expande
+a seção e rola até ela.

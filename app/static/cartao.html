@@ -1,6 +1,6 @@
 <!doctype html><html lang="pt-BR"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Meu cartão fidelidade</title><link rel="icon" type="image/svg+xml" href="/static/favicon.svg?v=2026-12-25-icone-aba"><link rel="apple-touch-icon" href="/static/favicon.png?v=2026-12-25-icone-aba"><link rel="stylesheet" href="/static/app.css?v=2026-12-25-cores-logomarca-menu"></head>
+<title>Meu cartão fidelidade</title><link rel="icon" type="image/svg+xml" href="/static/favicon.svg?v=2026-12-25-icone-aba"><link rel="apple-touch-icon" href="/static/favicon.png?v=2026-12-25-icone-aba"><link rel="stylesheet" href="/static/app.css?v=2026-12-25-caixa-cliente-minimizar-design"></head>
 <body><main class="narrow" style="margin-top:5vh">
 <div class="loyalty-card" id="card"><img class="store-logo hidden" id="storeLogo" alt="Logomarca da loja"><div id="storeName" style="font-weight:800;font-size:22px">Carregando…</div>
 <div class="points" id="points"></div><div class="stamps" id="stamps"></div>
@@ -23,7 +23,7 @@
 </div><p class="msg" id="msg"></p>
 <small id="walletNote"></small></section>
 <p class="footer-note">Apresente este cartão no caixa a cada compra para ganhar pontos.</p>
-</main><script src="/static/app.js?v=2026-12-25-cores-logomarca-menu"></script><script>
+</main><script src="/static/app.js?v=2026-12-25-caixa-cliente-minimizar-design"></script><script>
 const code=location.pathname.split("/").pop();let data=null;
 async function refresh(){try{data=await api("/api/cards/"+encodeURIComponent(code));
 $("#storeName").textContent=data.business.name;
@@ -40,8 +40,7 @@ if(data.customer.expires_at){
 const d=new Date(data.customer.expires_at);
 $("#expiry").textContent="⏰ Compre até "+d.toLocaleDateString("pt-BR")+" para não perder seus pontos (3 meses sem comprar exclui o cadastro).";
 }
-$("#card").style.background=`linear-gradient(150deg, ${data.business.background_color}, ${data.business.background_color}dd)`;
-if(data.business.foreground_color)$("#card").style.color=data.business.foreground_color;
+paintLoyaltyCard($("#card"),data.business);
 const notes=[];
 if(!data.apple_wallet_ready)notes.push("Carteira da Apple aguardando o certificado da loja.");
 if(!data.google_wallet_ready)notes.push("Google Wallet aguardando a conta de emissor da loja.");

@@ -24,7 +24,7 @@ input,select{font:inherit;font-size:15.5px;color:var(--ink);padding:12px 14px;bo
 .kpi .num{font-size:32px;font-weight:800}.kpi .label{color:var(--muted);font-weight:600;font-size:14px}
 table{width:100%;border-collapse:collapse;font-size:14.5px}th{text-align:left;color:var(--muted);font-size:12.5px;text-transform:uppercase}th,td{padding:10px 8px;border-bottom:1px solid var(--line)}
 .table-wrap{overflow-x:auto}.msg{min-height:24px;font-weight:650;margin:10px 2px}.ok{color:var(--green-dark);font-weight:700}.bad{color:var(--danger);font-weight:700}.hidden{display:none!important}.center{text-align:center}
-.loyalty-card{border-radius:26px;padding:26px;color:#fff;box-shadow:var(--shadow);background:linear-gradient(150deg,#14532d,#1d7a4f)}
+.loyalty-card{border-radius:26px;padding:26px;color:#fff;border:1.5px solid var(--line);box-shadow:0 18px 40px rgba(0,0,0,.28),inset 0 0 0 1px rgba(255,255,255,.22);background:linear-gradient(150deg,#14532d,#1d7a4f)}
 .loyalty-card .points{font-size:44px;font-weight:800;line-height:1.1}.stamps{display:flex;flex-wrap:wrap;gap:4px 8px;font-size:30px;line-height:1.25;margin:10px 0;max-width:100%}.stamps .stamp{flex:none}.stamps .stamp.empty{opacity:.35;filter:grayscale(1)}
 .wallet-btn{display:flex;align-items:center;justify-content:center;gap:10px;width:100%;padding:15px 20px;border-radius:14px;background:#000;color:#fff;font-size:17px;font-weight:700;border:1px solid #000;text-decoration:none;cursor:pointer}
 .wallet-btn.google{background:#fff;color:#1f1f1f;border-color:#dadce0}.wallet-btn:disabled{opacity:.5;cursor:not-allowed}

@@ -41,6 +41,24 @@ function applyTheme(theme){
   }
   root.style.colorScheme=theme?(theme.dark?"dark":"light"):"";
 }
+// Caixa do cartão do cliente (nome da loja, pontos, carimbos e
+// "Faltam X para..."): com tema da loja, usa a superfície clara da
+// paleta, visivelmente mais clara que o fundo da página para não
+// se misturar com ele, com texto legível. Sem tema, vale a cor do
+// cartão configurada no design (a mesma da Carteira do celular).
+function paintLoyaltyCard(el,business){
+  if(!el||!business)return;
+  const theme=business.theme;
+  if(theme&&theme.card_surface){
+    el.style.background=
+      `linear-gradient(150deg, ${theme.card_surface}, ${theme.card_surface}dd)`;
+    el.style.color=theme.card_surface_text||theme.text||"";
+  }else if(business.background_color){
+    el.style.background=
+      `linear-gradient(150deg, ${business.background_color}, ${business.background_color}dd)`;
+    if(business.foreground_color)el.style.color=business.foreground_color;
+  }
+}
 const DEFAULT_FAVICON="/static/favicon.svg?v=2026-12-25-icone-aba";
 const DEFAULT_TOUCH_ICON="/static/favicon.png?v=2026-12-25-icone-aba";
 function setFavicon(url){
