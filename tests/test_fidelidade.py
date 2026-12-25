@@ -1615,3 +1615,186 @@ def test_icone_da_aba_e_a_logomarca_da_loja(client, tmp_path):
     html = client2.get("/loja/pizzaria-do-ze").text
     assert f'rel="icon" type="image/svg+xml" href="{padrao}"' in html
     assert "logo?v=" not in html
+
+
+def _google_wallet_client(tmp_path, monkeypatch, handler):
+    """Cliente com Google Wallet configurada e HTTP do Google mockado.
+
+    A sincronização roda inline (sem thread) para o teste conferir a
+    chamada na hora; em produção ela vai para thread separada.
+    """
+    import httpx
+
+    import app.wallet as wallet_module
+
+    wallet_module._google_token_cache.clear()
+    _, service_account = _fake_google_service_account()
+    sa_path = tmp_path / "google.json"
+    sa_path.write_text(json.dumps(service_account))
+    settings = make_settings(
+        tmp_path, google_issuer_id="3388000000000000000",
+        google_service_account_path=str(sa_path),
+        google_wallet_update_inline=True)
+    monkeypatch.setattr(
+        wallet_module, "_google_http_client",
+        lambda: httpx.Client(transport=httpx.MockTransport(handler),
+                             timeout=5))
+    return TestClient(create_app(settings))
+
+
+def _google_handler(calls, object_status=200, class_status=200,
+                    token_status=200):
+    import httpx
+
+    def handler(request):
+        body = {}
+        if request.headers.get("content-type", "").startswith(
+                "application/json"):
+            body = json.loads(request.content or b"{}")
+        calls.append({
+            "method": request.method, "url": str(request.url),
+            "headers": dict(request.headers), "json": body,
+            "form": request.content.decode(errors="replace"),
+        })
+        if "oauth2.googleapis.com" in str(request.url):
+            if token_status != 200:
+                return httpx.Response(token_status, json={"error": "x"})
+            return httpx.Response(200, json={
+                "access_token": "token-de-teste", "expires_in": 3600})
+        if "/loyaltyClass/" in str(request.url):
+            return httpx.Response(class_status, json={})
+        return httpx.Response(object_status, json={})
+
+    return handler
+
+
+def test_google_wallet_atualiza_cartao_ao_lancar_ponto(
+        tmp_path, monkeypatch):
+    # Cartão salvo não pode ficar com a foto do momento em que foi
+    # salvo: lançar ponto faz PATCH no LoyaltyObject com saldo e
+    # progresso novos, autenticado por OAuth2 da conta de serviço.
+    import jwt as pyjwt
+
+    calls = []
+    client = _google_wallet_client(
+        tmp_path, monkeypatch, _google_handler(calls))
+    admin = login(client)
+    card = signup(client)  # 1 ponto de boas-vindas
+    code = card["customer"]["card_code"]
+    result = client.post("/api/points/add", headers=admin,
+                         json={"card_code": code, "points": 2})
+    assert result.status_code == 200 and result.json()["points"] == 3
+
+    token_calls = [c for c in calls if "oauth2" in c["url"]]
+    assert len(token_calls) == 1
+    assert "grant_type=urn" in token_calls[0]["form"]
+    assertion = token_calls[0]["form"].split("assertion=")[-1]
+    claims = pyjwt.decode(assertion, options={"verify_signature": False})
+    assert claims["scope"] == (
+        "https://www.googleapis.com/auth/wallet_object.issuer")
+    assert claims["iss"] == "wallet@exemplo.iam.gserviceaccount.com"
+
+    patches = [c for c in calls if c["method"] == "PATCH"]
+    assert len(patches) == 1
+    patch = patches[0]
+    assert patch["url"] == (
+        "https://walletobjects.googleapis.com/walletobjects/v1/"
+        f"loyaltyObject/3388000000000000000.{code}")
+    assert patch["headers"]["authorization"] == "Bearer token-de-teste"
+    assert patch["json"]["loyaltyPoints"]["balance"]["int"] == 3
+    assert "Faltam 7" in patch["json"]["textModulesData"][0]["body"]
+    assert patch["json"]["accountName"] == "Ana Souza"
+    assert patch["json"]["state"] == "ACTIVE"
+
+
+def test_google_wallet_atualiza_cartao_no_resgate(tmp_path, monkeypatch):
+    calls = []
+    client = _google_wallet_client(
+        tmp_path, monkeypatch, _google_handler(calls))
+    admin = login(client)
+    card = signup(client)
+    code = card["customer"]["card_code"]
+    client.post("/api/points/add", headers=admin,
+                json={"card_code": code, "points": 9})
+    assert client.post("/api/points/redeem", headers=admin,
+                       json={"card_code": code}).status_code == 200
+    patches = [c for c in calls if c["method"] == "PATCH"]
+    assert patches[-1]["json"]["loyaltyPoints"]["balance"]["int"] == 0
+    assert "Faltam 10" in patches[-1]["json"]["textModulesData"][0]["body"]
+
+
+def test_google_wallet_falha_nao_quebra_lancamento(tmp_path, monkeypatch):
+    # Google fora do ar/recusando: a venda conclui normalmente.
+    for handler in (
+            _google_handler([], object_status=500),
+            _google_handler([], token_status=500)):
+        pasta = tmp_path / f"caso{len(list(tmp_path.iterdir()))}"
+        pasta.mkdir()
+        client = _google_wallet_client(pasta, monkeypatch, handler)
+        admin = login(client)
+        card = signup(client)
+        code = card["customer"]["card_code"]
+        result = client.post("/api/points/add", headers=admin,
+                             json={"card_code": code})
+        assert result.status_code == 200, result.text
+        assert result.json()["points"] == 2
+
+    # Nem falha de rede na chamada ao Google quebra o lançamento.
+    import httpx
+
+    def handler_rede(request):
+        raise httpx.ConnectError("sem rede", request=request)
+
+    pasta = tmp_path / "rede"
+    pasta.mkdir()
+    client = _google_wallet_client(pasta, monkeypatch, handler_rede)
+    admin = login(client)
+    card = signup(client)
+    result = client.post(
+        "/api/points/add", headers=admin,
+        json={"card_code": card["customer"]["card_code"]})
+    assert result.status_code == 200 and result.json()["points"] == 2
+
+
+def test_google_wallet_cliente_sem_cartao_salvo_404(
+        tmp_path, monkeypatch):
+    # Cliente nunca salvou o cartão: o Google responde 404 no PATCH
+    # e isso não gera erro visível no painel.
+    calls = []
+    client = _google_wallet_client(
+        tmp_path, monkeypatch, _google_handler(calls, object_status=404))
+    admin = login(client)
+    card = signup(client)
+    result = client.post(
+        "/api/points/add", headers=admin,
+        json={"card_code": card["customer"]["card_code"]})
+    assert result.status_code == 200 and result.json()["points"] == 2
+    assert any(c["method"] == "PATCH" for c in calls)
+
+
+def test_google_wallet_meta_e_premio_atualizam_classe_e_progresso(
+        tmp_path, monkeypatch):
+    # Mudar meta/prêmio muda o texto de progresso de todo mundo:
+    # PATCH na classe da loja e no objeto de cada cliente.
+    calls = []
+    client = _google_wallet_client(
+        tmp_path, monkeypatch, _google_handler(calls))
+    admin = login(client)
+    card = signup(client)
+    code = card["customer"]["card_code"]
+    business = client.get("/api/businesses", headers=admin).json()[0]
+    body = {**business, "goal_points": 5,
+            "reward_label": "um hamburguer GRATIS!!"}
+    assert client.patch(f"/api/businesses/{business['id']}",
+                        headers=admin, json=body).status_code == 200
+    class_patches = [c for c in calls
+                     if "/loyaltyClass/" in c["url"]]
+    assert len(class_patches) == 1
+    assert class_patches[0]["json"]["programLogo"]["sourceUri"]["uri"]
+    object_patches = [c for c in calls
+                      if "/loyaltyObject/" in c["url"]]
+    assert object_patches[-1]["url"].endswith(code)
+    assert "Faltam 4" in object_patches[-1]["json"][
+        "textModulesData"][0]["body"]
+    assert "hamburguer" in object_patches[-1]["json"][
+        "textModulesData"][0]["body"]

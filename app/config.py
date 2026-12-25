@@ -106,7 +106,9 @@ def load_google_service_account(issuer_id: str, path: str) -> dict:
         raise GoogleWalletConfigError("chave_invalida") from None
     if not isinstance(loaded, rsa.RSAPrivateKey):
         raise GoogleWalletConfigError("chave_invalida")
-    return {"client_email": client_email, "private_key": private_key}
+    token_uri = str(data.get("token_uri") or "").strip()
+    return {"client_email": client_email, "private_key": private_key,
+            "token_uri": token_uri or "https://oauth2.googleapis.com/token"}
 
 
 @dataclass
@@ -150,6 +152,20 @@ class Settings:
         "GOOGLE_ISSUER_ID", "").strip())
     google_service_account_path: str = field(default_factory=lambda: _path_env(
         "GOOGLE_SERVICE_ACCOUNT_PATH"))      # JSON da conta de serviço
+    # Endpoints da API REST/OAuth do Google Wallet. Os padrões são os
+    # oficiais; só troque em teste, para apontar para um mock local.
+    google_wallet_api_base_url: str = field(default_factory=lambda: os.getenv(
+        "GOOGLE_WALLET_API_BASE_URL",
+        "https://walletobjects.googleapis.com/walletobjects/v1"
+    ).strip().rstrip("/"))
+    google_oauth_token_url: str = field(default_factory=lambda: os.getenv(
+        "GOOGLE_OAUTH_TOKEN_URL", "").strip())
+    # Atualização do cartão salvo roda em thread separada para não
+    # travar a venda no caixa. O modo inline existe só para testes.
+    google_wallet_update_inline: bool = field(
+        default_factory=lambda: os.getenv(
+            "GOOGLE_WALLET_UPDATE_INLINE", "").strip().lower()
+        in {"1", "true", "sim"})
     _google_status_cache: tuple | None = field(
         default=None, repr=False, compare=False)
 

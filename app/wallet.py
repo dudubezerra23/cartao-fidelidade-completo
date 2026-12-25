@@ -16,11 +16,17 @@ Apple Wallet (.pkpass):
 Google Wallet:
 - Loyalty class/object assinados em JWT (RS256) com a conta de serviço
   do emissor; o botão "Salvar no Google Wallet" abre o link de save.
+- Depois de salvo, o cartão NÃO se atualiza sozinho: a cada mudança
+  de pontos/progresso o servidor faz PATCH no LoyaltyObject (e na
+  LoyaltyClass quando a loja muda) via API REST do Google Wallet,
+  autenticando por OAuth2 com a mesma conta de serviço. Falha nessa
+  sincronização nunca bloqueia a venda; fica só no log.
 """
 from __future__ import annotations
 
 import hashlib
 import io
+import logging
 import json
 import re
 import time
@@ -34,6 +40,8 @@ from PIL import Image, ImageDraw, ImageFont
 
 from .config import Settings, load_google_service_account
 from .models import Business, Customer
+
+logger = logging.getLogger(__name__)
 
 
 def _hex_to_rgb(value: str) -> tuple[int, int, int]:
@@ -220,6 +228,72 @@ def _google_program_logo(business: Business, base_url: str) -> dict:
     }
 
 
+def _google_ids(settings: Settings, business: Business,
+                customer: Customer) -> tuple[str, str]:
+    issuer = settings.google_issuer_id.strip()
+    # Identificador só com alfanuméricos, '.', '_' ou '-'.
+    class_suffix = re.sub(r"[^A-Za-z0-9._-]", "-", business.slug)
+    object_suffix = re.sub(r"[^A-Za-z0-9._-]", "-", customer.card_code)
+    return (f"{issuer}.{class_suffix}-fidelidade",
+            f"{issuer}.{object_suffix}")
+
+
+def google_loyalty_class(settings: Settings, business: Business,
+                         customer: Customer, base_url: str) -> dict:
+    """LoyaltyClass no formato da documentação oficial do Google."""
+    class_id, _ = _google_ids(settings, business, customer)
+    base_url = (base_url or "").rstrip("/")
+    background = business.background_color or ""
+    if not re.fullmatch(r"#[0-9a-fA-F]{6}", background):
+        background = "#14532d"
+    merchant_locations = []
+    if (business.latitude is not None and business.longitude is not None
+            and -90 <= business.latitude <= 90
+            and -180 <= business.longitude <= 180):
+        merchant_locations.append({
+            "latitude": business.latitude,
+            "longitude": business.longitude,
+        })
+    return {
+        "id": class_id,
+        "issuerName": business.name,
+        "programName": f"Fidelidade {business.name}",
+        "programLogo": _google_program_logo(business, base_url),
+        "reviewStatus": "UNDER_REVIEW",
+        "hexBackgroundColor": background,
+        "countryCode": "BR",
+        "accountNameLabel": "Cliente",
+        "accountIdLabel": "Código",
+        "merchantLocations": merchant_locations,
+    }
+
+
+def google_loyalty_object(settings: Settings, business: Business,
+                          customer: Customer) -> dict:
+    """LoyaltyObject: é aqui que moram saldo e progresso do cliente."""
+    class_id, object_id = _google_ids(settings, business, customer)
+    return {
+        "id": object_id,
+        "classId": class_id,
+        "state": "ACTIVE",
+        "accountId": customer.card_code,
+        "accountName": customer.name,
+        "loyaltyPoints": {
+            "label": "Pontos",
+            "balance": {"int": customer.points},
+        },
+        "barcode": {
+            "type": "QR_CODE",
+            "value": customer.card_code,
+            "alternateText": customer.card_code,
+        },
+        "textModulesData": [{
+            "header": "Progresso",
+            "body": progress_text(business, customer),
+        }],
+    }
+
+
 def google_save_url(settings: Settings, business: Business,
                     customer: Customer, base_url: str) -> str:
     """Link 'Salvar no Google Wallet' (JWT RS256 da conta de serviço).
@@ -237,24 +311,7 @@ def google_save_url(settings: Settings, business: Business,
     # problema vira GoogleWalletConfigError com motivo seguro.
     service_account = load_google_service_account(
         settings.google_issuer_id, settings.google_service_account_path)
-    issuer = settings.google_issuer_id.strip()
     base_url = (base_url or "").rstrip("/")
-    background = business.background_color or ""
-    if not re.fullmatch(r"#[0-9a-fA-F]{6}", background):
-        background = "#14532d"
-    # Identificador só com alfanuméricos, '.', '_' ou '-'.
-    class_suffix = re.sub(r"[^A-Za-z0-9._-]", "-", business.slug)
-    object_suffix = re.sub(r"[^A-Za-z0-9._-]", "-", customer.card_code)
-    class_id = f"{issuer}.{class_suffix}-fidelidade"
-    object_id = f"{issuer}.{object_suffix}"
-    merchant_locations = []
-    if (business.latitude is not None and business.longitude is not None
-            and -90 <= business.latitude <= 90
-            and -180 <= business.longitude <= 180):
-        merchant_locations.append({
-            "latitude": business.latitude,
-            "longitude": business.longitude,
-        })
     claims = {
         "iss": service_account["client_email"],
         "aud": "google",
@@ -262,40 +319,216 @@ def google_save_url(settings: Settings, business: Business,
         "iat": int(time.time()),
         "origins": [base_url] if base_url else [],
         "payload": {
-            "loyaltyClasses": [{
-                "id": class_id,
-                "issuerName": business.name,
-                "programName": f"Fidelidade {business.name}",
-                "programLogo": _google_program_logo(business, base_url),
-                "reviewStatus": "UNDER_REVIEW",
-                "hexBackgroundColor": background,
-                "countryCode": "BR",
-                "accountNameLabel": "Cliente",
-                "accountIdLabel": "Código",
-                "merchantLocations": merchant_locations,
-            }],
-            "loyaltyObjects": [{
-                "id": object_id,
-                "classId": class_id,
-                "state": "ACTIVE",
-                "accountId": customer.card_code,
-                "accountName": customer.name,
-                "loyaltyPoints": {
-                    "label": "Pontos",
-                    "balance": {"int": customer.points},
-                },
-                "barcode": {
-                    "type": "QR_CODE",
-                    "value": customer.card_code,
-                    "alternateText": customer.card_code,
-                },
-                "textModulesData": [{
-                    "header": "Progresso",
-                    "body": progress_text(business, customer),
-                }],
-            }],
+            "loyaltyClasses": [google_loyalty_class(
+                settings, business, customer, base_url)],
+            "loyaltyObjects": [google_loyalty_object(
+                settings, business, customer)],
         },
     }
     token = pyjwt.encode(claims, service_account["private_key"],
                          algorithm="RS256")
     return f"https://pay.google.com/gp/v/save/{token}"
+
+
+# ---- Atualização do cartão já salvo (API REST do Google Wallet) ----
+#
+# Salvar o cartão é só a foto do momento: se ninguém avisar o Google,
+# saldo e progresso ficam congelados no aparelho. A documentação
+# oficial manda PATCH no LoyaltyObject
+# (walletobjects.googleapis.com/walletobjects/v1/loyaltyObject/{id})
+# com OAuth2 da conta de serviço no escopo wallet_object.issuer, e
+# PATCH na LoyaltyClass quando a loja (nome, logo, cor, localização)
+# muda. É a mesma conta de serviço e a mesma Google Wallet API já
+# configuradas para o link de salvar; nada novo para o dono ativar.
+
+GOOGLE_WALLET_SCOPE = "https://www.googleapis.com/auth/wallet_object.issuer"
+_GOOGLE_TIMEOUT_SECONDS = 5.0
+# Cache do token OAuth por conta de serviço: (token, expira_em).
+_google_token_cache: dict[str, tuple[str, float]] = {}
+
+
+def _google_http_client():
+    import httpx
+
+    # trust_env=False: variável de proxy malformada no ambiente não
+    # pode derrubar a sincronização com o Google.
+    return httpx.Client(timeout=_GOOGLE_TIMEOUT_SECONDS,
+                        trust_env=False)
+
+
+def _google_access_token(settings: Settings, service_account: dict,
+                         client) -> str | None:
+    """Token OAuth2 da conta de serviço (JWT assertion RS256)."""
+    import jwt as pyjwt
+
+    cached = _google_token_cache.get(service_account["client_email"])
+    if cached and cached[1] > time.time() + 60:
+        return cached[0]
+    token_url = (settings.google_oauth_token_url
+                 or service_account.get("token_uri")
+                 or "https://oauth2.googleapis.com/token")
+    now = int(time.time())
+    assertion = pyjwt.encode({
+        "iss": service_account["client_email"],
+        "scope": GOOGLE_WALLET_SCOPE,
+        "aud": token_url,
+        "iat": now,
+        "exp": now + 3600,
+    }, service_account["private_key"], algorithm="RS256")
+    try:
+        response = client.post(token_url, data={
+            "grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer",
+            "assertion": assertion,
+        })
+    except Exception:
+        logger.warning("Google Wallet: falha de rede ao pedir token OAuth")
+        return None
+    if response.status_code != 200:
+        logger.warning(
+            "Google Wallet: token OAuth recusado (HTTP %s)",
+            response.status_code)
+        return None
+    try:
+        data = response.json()
+    except Exception:
+        logger.warning("Google Wallet: resposta de token OAuth inválida")
+        return None
+    access_token = str(data.get("access_token") or "")
+    if not access_token:
+        logger.warning("Google Wallet: token OAuth sem access_token")
+        return None
+    expires_in = data.get("expires_in") or 3600
+    try:
+        expires_in = float(expires_in)
+    except (TypeError, ValueError):
+        expires_in = 3600
+    _google_token_cache[service_account["client_email"]] = (
+        access_token, time.time() + expires_in)
+    return access_token
+
+
+def _google_patch(settings: Settings, client, access_token: str,
+                  resource: str, resource_id: str, body: dict,
+                  business_slug: str) -> str:
+    """PATCH de um recurso; retorna ok/nao_existe/erro, sem levantar."""
+    url = (f"{settings.google_wallet_api_base_url}/{resource}/"
+           f"{resource_id}")
+    try:
+        response = client.patch(
+            url, json=body,
+            headers={"Authorization": f"Bearer {access_token}"})
+    except Exception:
+        logger.warning(
+            "Google Wallet: falha de rede ao atualizar %s da loja %s",
+            resource, business_slug)
+        return "erro"
+    if response.status_code in (200, 201):
+        return "ok"
+    if response.status_code == 404:
+        # Cliente nunca salvou o cartão (ou classe ainda não existe):
+        # normal, sem ruído. Ao salvar, o link já leva o saldo atual.
+        logger.info(
+            "Google Wallet: %s ainda não existe no Google (loja %s); "
+            "nada a atualizar", resource, business_slug)
+        return "nao_existe"
+    logger.warning(
+        "Google Wallet: atualização de %s da loja %s recusada "
+        "(HTTP %s)", resource, business_slug, response.status_code)
+    return "erro"
+
+
+def sync_google_wallet_customer(settings: Settings, business: Business,
+                                customer: Customer,
+                                base_url: str = "") -> str:
+    """Atualiza saldo/progresso do cartão salvo do cliente no Google.
+
+    Nunca levanta exceção: Google fora do ar, sem aprovação, chave
+    inválida ou cliente que nunca salvou o cartão viram só log, e a
+    venda no painel conclui normalmente. Retorna um código curto
+    (ok/nao_existe/erro/nao_configurado) para testes e diagnóstico.
+    """
+    try:
+        service_account = load_google_service_account(
+            settings.google_issuer_id,
+            settings.google_service_account_path)
+    except Exception as exc:
+        reason = getattr(exc, "reason", "configuracao_invalida")
+        logger.info("Google Wallet não configurada (%s); cartão salvo "
+                    "não foi atualizado", reason)
+        return "nao_configurado"
+    loyalty_object = google_loyalty_object(settings, business, customer)
+    # PATCH parcial: só os campos que mudam com pontos/progresso e
+    # identificação visível, no mesmo formato do payload de salvar.
+    body = {field: loyalty_object[field] for field in (
+        "state", "accountId", "accountName", "loyaltyPoints",
+        "barcode", "textModulesData")}
+    try:
+        with _google_http_client() as client:
+            access_token = _google_access_token(
+                settings, service_account, client)
+            if not access_token:
+                return "erro"
+            return _google_patch(
+                settings, client, access_token, "loyaltyObject",
+                loyalty_object["id"], body, business.slug)
+    except Exception:
+        logger.exception(
+            "Google Wallet: erro inesperado ao atualizar o cartão "
+            "da loja %s", business.slug)
+        return "erro"
+
+
+def sync_google_wallet_business(settings: Settings, business: Business,
+                                customers: list[Customer],
+                                base_url: str = "") -> str:
+    """Atualiza a classe da loja e o progresso de todos os clientes.
+
+    Usado quando meta/prêmio/nome/logo/cor/localização mudam: a
+    classe carrega a marca da loja e cada objeto carrega o texto de
+    progresso, que depende da meta e do prêmio. Falha em um cliente
+    não impede os demais nem quebra o painel.
+    """
+    try:
+        service_account = load_google_service_account(
+            settings.google_issuer_id,
+            settings.google_service_account_path)
+    except Exception as exc:
+        reason = getattr(exc, "reason", "configuracao_invalida")
+        logger.info("Google Wallet não configurada (%s); loja não "
+                    "foi atualizada", reason)
+        return "nao_configurado"
+    if not customers:
+        return "ok"
+    loyalty_class = google_loyalty_class(
+        settings, business, customers[0], base_url)
+    class_body = {field: value for field, value in loyalty_class.items()
+                  if field != "id"}
+    results = []
+    try:
+        with _google_http_client() as client:
+            access_token = _google_access_token(
+                settings, service_account, client)
+            if not access_token:
+                return "erro"
+            results.append(_google_patch(
+                settings, client, access_token, "loyaltyClass",
+                loyalty_class["id"], class_body, business.slug))
+            for customer in customers:
+                loyalty_object = google_loyalty_object(
+                    settings, business, customer)
+                body = {field: loyalty_object[field] for field in (
+                    "state", "accountId", "accountName",
+                    "loyaltyPoints", "barcode", "textModulesData")}
+                results.append(_google_patch(
+                    settings, client, access_token, "loyaltyObject",
+                    loyalty_object["id"], body, business.slug))
+    except Exception:
+        logger.exception(
+            "Google Wallet: erro inesperado ao atualizar a loja %s",
+            business.slug)
+        return "erro"
+    if "erro" in results:
+        return "erro"
+    if all(result == "nao_existe" for result in results):
+        return "nao_existe"
+    return "ok"

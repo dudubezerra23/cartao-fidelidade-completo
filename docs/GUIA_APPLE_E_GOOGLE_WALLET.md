@@ -77,6 +77,16 @@ Pré-requisito: conta de emissor no
    JSON original baixado do Google Cloud, sem editar o conteúdo.
    Teste com um Android real pelo botão **Salvar no Google Wallet**.
 
+6. **Atualização dos pontos:** depois de salvo, o cartão não se
+   atualiza sozinho; o sistema avisa o Google a cada lançamento,
+   resgate ou mudança de meta/prêmio da loja (PATCH no
+   LoyaltyObject via API REST, OAuth2 com a mesma conta de serviço
+   e a mesma Google Wallet API já ativada — nada novo para ligar).
+   Se o Google estiver fora do ar ou o cliente nunca tiver salvo o
+   cartão, a venda conclui normalmente e a falha fica só no log.
+   No aparelho, a mudança pode levar alguns instantes para
+   aparecer depois de lançar o ponto no painel.
+
 ## Segurança das credenciais
 
 - `certs/` e `.env` **nunca** vão para o Git nem para o cliente final.

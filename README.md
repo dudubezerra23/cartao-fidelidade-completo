@@ -246,3 +246,15 @@ pública da loja ou ícone padrão público do sistema), localização em
 `merchantLocations` e demais campos conferidos contra a
 documentação oficial. Sem o programLogo o Google recusava o cartão
 com erro genérico no Android.
+
+Atualização 2026-12-25 (pontos no Google Wallet): salvar o cartão é
+só a foto do momento, então o sistema passou a atualizar o cartão
+já salvo a cada mudança de saldo/progresso (lançar ponto, resgatar,
+mudar meta/prêmio/nome/logo/cor/localização da loja, edição de dados
+aprovada pelo cliente), com PATCH no LoyaltyObject/LoyaltyClass via
+API REST do Google Wallet e OAuth2 da mesma conta de serviço já
+configurada (escopo wallet_object.issuer; nada novo para ativar além
+da Google Wallet API já ligada). A sincronização roda depois do
+commit, em thread separada com timeout curto: Google fora do ar, sem
+aprovação ou cliente que nunca salvou o cartão (404) viram só log e
+nunca travam nem quebram a venda no painel.

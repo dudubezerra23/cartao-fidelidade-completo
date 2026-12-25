@@ -7,6 +7,8 @@ import html as html_lib
 import io
 import logging
 import re
+import threading
+from types import SimpleNamespace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -26,7 +28,9 @@ from .push import notify_devices
 from .security import (create_token, decode_token, hash_password,
                        hash_token, new_auth_token, new_card_code,
                        verify_password)
-from .wallet import build_pkpass, google_save_url, progress_text
+from .wallet import (build_pkpass, google_save_url, progress_text,
+                     sync_google_wallet_business,
+                     sync_google_wallet_customer)
 
 STATIC_DIR = Path(__file__).parent / "static"
 logger = logging.getLogger(__name__)
@@ -618,6 +622,60 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             PassDevice.serial_number == customer.card_code)).all()]
         notify_devices(settings, tokens)
 
+    # ---- atualização do cartão salvo na Google Wallet ----
+    # Salvar o cartão é só a foto do momento; sem avisar o Google, o
+    # saldo fica congelado no aparelho. A sincronização roda depois
+    # do commit, em thread separada com timeout curto no cliente
+    # HTTP, para nunca travar nem quebrar a venda no caixa: falha
+    # vira só log. Os dados vão em snapshot simples, sem objeto do
+    # banco, porque a sessão já fechou quando a thread roda.
+    def business_snapshot(business: Business) -> SimpleNamespace:
+        return SimpleNamespace(
+            slug=business.slug, name=business.name,
+            reward_label=business.reward_label,
+            goal_points=business.goal_points,
+            background_color=business.background_color,
+            latitude=business.latitude, longitude=business.longitude,
+            logo_image=business.logo_image,
+            logo_updated_at=business.logo_updated_at)
+
+    def customer_snapshot(customer: Customer) -> SimpleNamespace:
+        return SimpleNamespace(
+            card_code=customer.card_code, name=customer.name,
+            points=customer.points)
+
+    def schedule_google_customer_sync(business, customer,
+                                      request=None) -> None:
+        if not settings.google_wallet_ready:
+            return
+        args = (settings, business_snapshot(business),
+                customer_snapshot(customer),
+                settings.public_base_url
+                or (base_url(request) if request is not None else ""))
+        if settings.google_wallet_update_inline:
+            sync_google_wallet_customer(*args)
+        else:
+            threading.Thread(
+                target=sync_google_wallet_customer, args=args,
+                daemon=True, name="google-wallet-sync").start()
+
+    def schedule_google_business_sync(db, business, request=None) -> None:
+        if not settings.google_wallet_ready:
+            return
+        customers = [customer_snapshot(c) for c in db.scalars(
+            select(Customer).where(
+                Customer.business_id == business.id,
+                Customer.active.is_(True))).all()]
+        args = (settings, business_snapshot(business), customers,
+                settings.public_base_url
+                or (base_url(request) if request is not None else ""))
+        if settings.google_wallet_update_inline:
+            sync_google_wallet_business(*args)
+        else:
+            threading.Thread(
+                target=sync_google_wallet_business, args=args,
+                daemon=True, name="google-wallet-sync").start()
+
     def qr_data_uri(url: str) -> str:
         buffer = io.BytesIO()
         qrcode.make(url).save(buffer, format="PNG")
@@ -1016,6 +1074,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.patch("/api/businesses/{business_id}")
     def update_business(business_id: int, data: BusinessIn,
+                        request: Request,
                         db: Session = Depends(get_db),
                         admin: User = Depends(require_admin)):
         business = db.get(Business, business_id)
@@ -1037,11 +1096,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             refresh_near_reward_alert(db, business, customer)
         audit(db, admin.username, "editar_loja", business.name)
         db.commit()
+        # Meta/prêmio/nome/cor/localização mudam o cartão salvo:
+        # atualiza classe e progresso de todos no Google Wallet.
+        schedule_google_business_sync(db, business, request)
         return {"id": business.id, "slug": business.slug, "name": business.name}
 
     # ---------- logomarca da loja (no lugar da estrela) ----------
     @app.put("/api/businesses/{business_id}/logo")
     def set_business_logo(business_id: int, data: LogoIn,
+                          request: Request,
                           db: Session = Depends(get_db),
                           admin: User = Depends(require_admin)):
         """Envia/troca a logomarca da loja. Só o ADM da própria loja
@@ -1058,11 +1121,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         business.logo_updated_at = datetime.now(timezone.utc)
         audit(db, admin.username, "trocar_logomarca", business.name)
         db.commit()
+        schedule_google_business_sync(db, business, request)
         return {"ok": True, "has_logo": True,
                 "logo_url": logo_url(business)}
 
     @app.delete("/api/businesses/{business_id}/logo")
-    def remove_business_logo(business_id: int,
+    def remove_business_logo(business_id: int, request: Request,
                              db: Session = Depends(get_db),
                              admin: User = Depends(require_admin)):
         """Remove a logomarca: as telas voltam para a estrela padrão."""
@@ -1075,6 +1139,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         business.logo_updated_at = datetime.now(timezone.utc)
         audit(db, admin.username, "remover_logomarca", business.name)
         db.commit()
+        schedule_google_business_sync(db, business, request)
         return {"ok": True, "has_logo": False, "logo_url": None}
 
     @app.get("/api/public/businesses/{slug}/logo")
@@ -1235,7 +1300,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/api/cards/{card_code}/edit-requests/{request_id}/decision")
     def customer_edit_decision(card_code: str, request_id: int,
-                               data: EditDecisionIn,
+                               data: EditDecisionIn, request: Request,
                                db: Session = Depends(get_db)):
         """Cliente aprova ou recusa. Só com aprovação muda alguma coisa."""
         customer = customer_or_404(db, card_code)
@@ -1260,6 +1325,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             audit(db, "cliente", "recusou_edicao_dados", customer.card_code)
         db.commit()
         business = db.get(Business, customer.business_id)
+        if data.approve and business is not None:
+            schedule_google_customer_sync(business, customer, request)
         return {"request": edit_request_payload(req),
                 "customer": {"name": customer.name, "phone": customer.phone,
                              "card_code": customer.card_code,
@@ -1315,7 +1382,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                      "salvos aqui; tente de novo mais tarde.") from None
 
     # ---------- operação da loja: pontos e resgate ----------
-    def apply_points(db, user, customer, delta, kind, detail=None):
+    def apply_points(db, user, customer, delta, kind, detail=None,
+                     request=None):
         business = db.get(Business, customer.business_id)
         ensure_business_access(user, business.id)
         if not business.active:
@@ -1334,6 +1402,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         alert_created = refresh_near_reward_alert(db, business, customer)
         bump_and_notify(db, customer)
         db.commit()
+        # Cartão salvo na Google Wallet acompanha o novo saldo.
+        schedule_google_customer_sync(business, customer, request)
         return {"card_code": customer.card_code, "name": customer.name,
                 "points": customer.points,
                 "goal_points": business.goal_points,
@@ -1344,7 +1414,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "admin_alert_created": alert_created}
 
     @app.post("/api/points/add")
-    def add_points(data: PointsIn, db: Session = Depends(get_db),
+    def add_points(data: PointsIn, request: Request,
+                   db: Session = Depends(get_db),
                    user: User = Depends(current_user)):
         customer = customer_or_404(db, data.card_code)
         ensure_business_access(user, customer.business_id)
@@ -1352,10 +1423,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         points = data.points or business.points_per_purchase
         if points <= 0:
             raise HTTPException(422, "pontos precisam ser positivos")
-        return apply_points(db, user, customer, points, "compra", data.detail)
+        return apply_points(db, user, customer, points, "compra",
+                            data.detail, request=request)
 
     @app.post("/api/points/redeem")
-    def redeem(data: RedeemIn, db: Session = Depends(get_db),
+    def redeem(data: RedeemIn, request: Request,
+               db: Session = Depends(get_db),
                user: User = Depends(current_user)):
         customer = customer_or_404(db, data.card_code)
         ensure_business_access(user, customer.business_id)
@@ -1365,7 +1438,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 422, f"faltam {business.goal_points - customer.points} "
                      f"pontos para {business.reward_label}")
         return apply_points(db, user, customer, -business.goal_points,
-                            "resgate", business.reward_label)
+                            "resgate", business.reward_label,
+                            request=request)
 
     @app.get("/api/customers")
     def list_customers(q: str = "", db: Session = Depends(get_db),
