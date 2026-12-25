@@ -1817,9 +1817,25 @@ def test_simbolo_dos_carimbos_chega_as_paginas_do_cliente(client):
     code = card["customer"]["card_code"]
     data = client.get(f"/api/cards/{code}").json()
     assert data["business"]["strip_symbol"] == "🍔"
-    # Progresso (página e cartão salvo na carteira) traz a fileira.
-    assert "🍔" in data["customer"]["progress"]
-    assert "☆" in data["customer"]["progress"]
+    # Página do cliente: só o texto, sem a fileira pequena que
+    # duplicava os carimbos grandes (pedido do Eduardo).
+    assert "🍔" not in data["customer"]["progress"]
+    assert "☆" not in data["customer"]["progress"]
+    assert data["customer"]["progress"].startswith("Faltam ")
+    # Cartão salvo na carteira mantém a fileira no progresso.
+    from types import SimpleNamespace
+    from app.wallet import progress_text
+    wallet_progress = progress_text(
+        SimpleNamespace(goal_points=10, reward_label="um hamburguer GRATIS!",
+                        strip_symbol="🍔"),
+        SimpleNamespace(points=9))
+    assert wallet_progress.startswith("🍔" * 9 + "☆")
+    assert "Faltam 1" in wallet_progress
+    site_progress = progress_text(
+        SimpleNamespace(goal_points=10, reward_label="um hamburguer GRATIS!",
+                        strip_symbol="🍔"),
+        SimpleNamespace(points=9), include_row=False)
+    assert site_progress == "Faltam 1 para um hamburguer GRATIS!"
 
     # Páginas do cliente desenham com o símbolo da loja, não fixo.
     cadastro = client.get("/loja/acai-do-cais").text

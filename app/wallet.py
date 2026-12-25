@@ -59,18 +59,21 @@ def _rgb_string(value: str) -> str:
     return f"rgb({r}, {g}, {b})"
 
 
-def progress_text(business: Business, customer: Customer) -> str:
+def progress_text(business: Business, customer: Customer,
+                  include_row: bool = True) -> str:
     missing = max(0, business.goal_points - customer.points)
     if missing == 0:
         text = f"Prêmio liberado: {business.reward_label}! 🎉"
     else:
         text = f"Faltam {missing} para {business.reward_label}"
-    # Fileira de carimbos com o símbolo da loja (ex.: 🍔🍔🍔☆☆☆),
-    # para o cartão salvo na carteira mostrar o mesmo desenho das
-    # páginas do cliente. Meta muito grande não vira fileira
-    # infinita no cartão: acima de 20, só o texto.
+    # Fileira de carimbos com o símbolo da loja (ex.: 🍔🍔🍔☆☆☆)
+    # só no cartão salvo na carteira, onde não há desenho grande.
+    # Na página do cliente os carimbos grandes já mostram a
+    # contagem, então lá vai só o texto (include_row=False), sem
+    # duplicar. Meta muito grande não vira fileira infinita no
+    # cartão: acima de 20, só o texto.
     goal = business.goal_points or 0
-    if 0 < goal <= 20:
+    if include_row and 0 < goal <= 20:
         symbol = getattr(business, "strip_symbol", None) or "★"
         earned = min(customer.points, goal)
         row = symbol * earned + "☆" * (goal - earned)

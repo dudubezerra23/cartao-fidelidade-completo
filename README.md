@@ -267,3 +267,9 @@ pública não expunha o símbolo e o desenho do cliente era estrela
 fixa. A fileira de carimbos quebra em linhas (conquistado cheio,
 faltando apagado), então metas 5/10/15/20 não estouram a largura do
 cartão no celular.
+
+Atualização 2026-12-25 (contagem duplicada): na página do cartão do
+cliente, o texto de progresso ficou só "Faltam X para <prêmio>!", sem
+a fileira pequena de símbolos que duplicava os carimbos grandes logo
+acima. A fileira continua no cartão salvo na carteira (Google/Apple
+Wallet), onde não há desenho grande.
