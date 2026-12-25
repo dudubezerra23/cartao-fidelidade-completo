@@ -1,6 +1,6 @@
 <!doctype html><html lang="pt-BR"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Cartão Fidelidade Wallet — Entrar</title><link rel="stylesheet" href="/static/app.css"></head>
+<title>Cartão Fidelidade Wallet — Entrar</title><link rel="stylesheet" href="/static/app.css?v=2026-12-25-logo"></head>
 <body><main class="narrow" style="margin-top:6vh">
 <div class="brand" style="justify-content:center;text-align:center"><div>
 <div class="logo" style="margin:0 auto 10px">⭐</div><h1>Cartão Fidelidade Wallet</h1>
@@ -13,7 +13,7 @@
 <button class="primary" style="justify-content:center">Entrar →</button></form>
 <p class="msg" id="msg"></p>
 <small>Cliente? Leia o QR Code no caixa da loja para pegar seu cartão.</small></section>
-</main><script src="/static/app.js"></script><script>
+</main><script src="/static/app.js?v=2026-12-25-logo"></script><script>
 if(getToken())api("/api/auth/me").then(()=>location.href="/admin").catch(()=>setToken(""));
 $("#loginForm").addEventListener("submit",async ev=>{ev.preventDefault();
 try{const d=await api("/api/auth/login",{method:"POST",body:JSON.stringify(Object.fromEntries(new FormData(ev.target)))});

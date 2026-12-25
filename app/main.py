@@ -540,6 +540,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if user.business_id != business_id:
             raise HTTPException(403, "isso é de outra loja")
 
+    def ensure_logo_access(user: User, business_id: int) -> None:
+        """Logomarca é a marca pública da loja, não dado operacional:
+        o ADM da loja altera a da própria loja e o ADM geral (dono do
+        sistema, que cadastra as lojas) altera a de qualquer loja que
+        ele gerencia — inclusive sem loja vinculada ao login dele,
+        que era o caso do Eduardo e fazia a opção nem aparecer.
+        Caixa nunca (require_admin já barra) e ADM de uma loja nunca
+        mexe na logo de outra."""
+        if user.role == "superadmin":
+            return
+        ensure_business_access(user, business_id)
+
     def audit(db, actor, action, detail=None):
         db.add(AuditLog(actor=actor, action=action, detail=detail))
 
@@ -636,28 +648,35 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return True
 
     # ---------- páginas ----------
+    # Sem cache nas páginas e nos arquivos da tela: depois de uma
+    # atualização, o celular precisa mostrar a versão nova na hora,
+    # sem o dono ter que limpar o cache do navegador (foi assim que
+    # a seção de logomarca "não apareceu" para o Eduardo no iPhone).
+    NO_CACHE = {"Cache-Control": "no-cache, no-store, must-revalidate",
+                "Pragma": "no-cache", "Expires": "0"}
+
     @app.get("/")
     def home():
-        return FileResponse(STATIC_DIR / "index.html")
+        return FileResponse(STATIC_DIR / "index.html", headers=NO_CACHE)
 
     @app.get("/admin")
     def admin_page():
-        return FileResponse(STATIC_DIR / "admin.html")
+        return FileResponse(STATIC_DIR / "admin.html", headers=NO_CACHE)
 
     @app.get("/loja/{slug}")
     def signup_page(slug: str):
-        return FileResponse(STATIC_DIR / "cadastro.html")
+        return FileResponse(STATIC_DIR / "cadastro.html", headers=NO_CACHE)
 
     @app.get("/cartao/{card_code}")
     def card_page(card_code: str):
-        return FileResponse(STATIC_DIR / "cartao.html")
+        return FileResponse(STATIC_DIR / "cartao.html", headers=NO_CACHE)
 
     @app.get("/static/{filename}")
     def static_file(filename: str):
         path = (STATIC_DIR / filename).resolve()
         if STATIC_DIR.resolve() not in path.parents or not path.is_file():
             raise HTTPException(404, "arquivo não encontrado")
-        return FileResponse(path)
+        return FileResponse(path, headers=NO_CACHE)
 
     @app.get("/health")
     def health(db: Session = Depends(get_db)):
@@ -969,14 +988,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def set_business_logo(business_id: int, data: LogoIn,
                           db: Session = Depends(get_db),
                           admin: User = Depends(require_admin)):
-        """Envia/troca a logomarca da PRÓPRIA loja. Só o ADM da loja
-        (ou o ADM geral na loja vinculada a ele): caixa leva 403 e
-        ninguém mexe na logo de outra loja. A imagem fica no banco,
+        """Envia/troca a logomarca da loja. ADM da loja só na própria;
+        ADM geral (dono do sistema) em qualquer loja que ele gerencia,
+        pela seção ADM geral; caixa leva 403. A imagem fica no banco,
         redimensionada, para sobreviver aos deploys do Render."""
         business = db.get(Business, business_id)
         if business is None:
             raise HTTPException(404, "loja não encontrada")
-        ensure_business_access(admin, business.id)
+        ensure_logo_access(admin, business.id)
         image_bytes, content_type = process_logo_image(data.image_base64)
         business.logo_image = base64.b64encode(image_bytes).decode()
         business.logo_content_type = content_type
@@ -994,7 +1013,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         business = db.get(Business, business_id)
         if business is None:
             raise HTTPException(404, "loja não encontrada")
-        ensure_business_access(admin, business.id)
+        ensure_logo_access(admin, business.id)
         business.logo_image = None
         business.logo_content_type = None
         business.logo_updated_at = datetime.now(timezone.utc)

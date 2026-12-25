@@ -1051,19 +1051,23 @@ def test_logomarca_da_loja_envia_aparece_e_remove(client, tmp_path):
     assert client.get(
         "/api/public/businesses/pizzaria-do-ze").json()["logo_url"] is None
 
-    # Caixa não altera; ADM de outra loja e ADM geral (vinculado à
-    # demo) também não mexem na logo da loja B.
+    # Caixa não altera a logomarca (regra do Eduardo desde o início).
     logo = {"image_base64": _logo_base64()}
     assert client.put(f"/api/businesses/{store_b['id']}/logo",
                       headers=caixa_b, json=logo).status_code == 403
-    assert client.put(f"/api/businesses/{store_b['id']}/logo",
-                      headers=super_admin, json=logo).status_code == 403
     assert client.request(
         "DELETE", f"/api/businesses/{store_b['id']}/logo",
         headers=caixa_b).status_code == 403
+    # ADM geral (dono do sistema) troca a logo de loja que ele
+    # gerencia, pela seção ADM geral — pedido de Eduardo em
+    # 2026-12-25, quando a opção nem apareceu para ele. Depois ele
+    # remove e o ADM da loja envia a dele abaixo.
+    by_super = client.put(f"/api/businesses/{store_b['id']}/logo",
+                          headers=super_admin, json=logo)
+    assert by_super.status_code == 200, by_super.text
     assert client.request(
         "DELETE", f"/api/businesses/{store_b['id']}/logo",
-        headers=super_admin).status_code == 403
+        headers=super_admin).status_code == 200
 
     # ADM da loja envia: aparece no painel dele, no cadastro e no
     # cartão do cliente da loja dele — e só nela.
@@ -1192,7 +1196,7 @@ def test_termos_v3_com_clausula_da_camera_e_regra_3_meses(client):
 def test_painel_le_qr_pela_camera_sem_cdn(client):
     page = client.get("/admin").text
     # Leitor embutido no projeto, sem depender de CDN externo.
-    assert '<script src="/static/jsQR.js"></script>' in page
+    assert '<script src="/static/jsQR.js?v=' in page
     assert 'src="http' not in page and "src='http" not in page
     # Pede permissão de câmera, prefere a traseira e tem fallback
     # por canvas onde o BarcodeDetector não existe.
@@ -1254,3 +1258,71 @@ def test_jsqr_decodifica_qr_gerado_pelo_sistema(client, tmp_path):
                             text=True, timeout=60)
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == qr["url"]
+
+
+def test_logomarca_aparece_obvia_e_sem_cache_velho(client, tmp_path):
+    """Regressão 2026-12-25: Eduardo, no iPhone, não achou a opção de
+    logomarca em nenhum login. O cartão de edição precisa estar no
+    começo do painel, com botão no topo, estrela clicável, botão por
+    loja na lista do ADM geral e páginas sem cache velho."""
+    super_admin = login(client)
+    store_b = create_store(client, super_admin).json()
+    admin_b = login(client, "pizzariaze", "pizza12345")
+
+    page = client.get("/admin")
+    html = page.text
+    # Nada de página velha em cache no celular depois de atualizar.
+    assert "no-store" in page.headers["cache-control"]
+    assert "no-store" in client.get(
+        "/static/app.js").headers["cache-control"]
+    assert "app.js?v=" in html and "app.css?v=" in html
+    # Botão óbvio no topo, estrela clicável e cartão próprio no
+    # começo do painel (antes da grade operacional e dos clientes).
+    assert 'id="logoTopBtn"' in html and "🖼 Logomarca" in html
+    assert '<button type="button" class="logo" id="brandLogo"' in html
+    assert 'id="logoCard"' in html
+    assert html.index('id="logoCard"') < html.index('id="opsGrid"')
+    assert html.index('id="logoCard"') < html.index('id="customersCard"')
+    assert 'id="logoFile"' in html and 'accept="image/*"' in html
+    assert "2) Salvar logomarca" in html
+    # ADM geral escolhe a loja na lista dele.
+    assert "data-super-logo" in html
+    # Foto de celular grande é reduzida no navegador, não recusada
+    # de cara; erro sempre aparece na tela (logoSay/showMsg).
+    assert "20*1024*1024" in html
+    assert "createImageBitmap" in html
+    assert "logoSay" in html
+    # Cartão de logo é liberado para ADM da loja e ADM geral no init.
+    assert '"#logoCard").classList.remove("hidden")' in html
+
+    logo = {"image_base64": _logo_base64()}
+    # ADM da loja NÃO mexe na logo de outra loja (a demo do ADM geral).
+    demo = client.get("/api/businesses", headers=super_admin).json()[0]
+    assert client.put(f"/api/businesses/{demo['id']}/logo",
+                      headers=admin_b, json=logo).status_code == 403
+
+    # ADM geral sem loja vinculada (excluiu a própria) continua
+    # conseguindo trocar a logo das lojas que gerencia.
+    assert client.request(
+        "DELETE", f"/api/super/businesses/{demo['id']}",
+        headers=super_admin,
+        json={"confirm": demo["slug"]}).status_code == 200
+    me = client.get("/api/auth/me", headers=super_admin).json()
+    assert me["business_id"] is None
+    sent = client.put(f"/api/businesses/{store_b['id']}/logo",
+                      headers=super_admin, json=logo)
+    assert sent.status_code == 200, sent.text
+    assert client.get(
+        "/api/public/businesses/pizzaria-do-ze").json()["logo_url"]
+
+    # E o ADM da loja troca a dele normalmente depois disso.
+    sent_b = client.put(f"/api/businesses/{store_b['id']}/logo",
+                        headers=admin_b,
+                        json={"image_base64": _logo_base64(
+                            color=(30, 30, 220, 255))})
+    assert sent_b.status_code == 200, sent_b.text
+
+    # Persiste após reiniciar.
+    client2 = TestClient(create_app(make_settings(tmp_path)))
+    assert client2.get(
+        "/api/public/businesses/pizzaria-do-ze/logo").status_code == 200

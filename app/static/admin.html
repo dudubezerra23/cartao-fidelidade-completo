@@ -4,14 +4,15 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Cartão Fidelidade — Painel da Loja</title>
-<link rel="stylesheet" href="/static/app.css">
+<link rel="stylesheet" href="/static/app.css?v=2026-12-25-logo">
 </head>
 <body>
 <div class="shell">
 <header class="topbar">
-  <div class="brand"><div class="logo" id="brandLogo">⭐</div>
+  <div class="brand"><button type="button" class="logo" id="brandLogo" title="Trocar a logomarca da loja" aria-label="Trocar a logomarca da loja">⭐</button>
     <div><h1>Painel da Loja</h1><p class="sub" id="who">Carregando…</p></div></div>
   <div class="btn-row">
+    <button id="logoTopBtn" class="hidden">🖼 Logomarca</button>
     <button id="refreshBtn">↻ Atualizar</button>
     <button onclick="logout()">Sair</button>
   </div>
@@ -56,6 +57,23 @@
   </form>
   <p class="sub">A senha é só para entregar ao dono da loja: ela fica guardada com segurança e não aparece de novo em nenhuma tela.</p>
   <div id="superCreated"></div>
+</section>
+
+<section class="card hidden" id="logoCard">
+  <h2>🖼 Logomarca da loja <small>(no lugar da estrela ⭐)</small></h2>
+  <p class="sub" id="logoForWho">Aparece no topo deste painel, no lugar da estrela, e nas páginas do cliente da loja. Sem logomarca, fica a estrela padrão.</p>
+  <div class="btn-row" style="margin-top:12px;align-items:center">
+    <img class="logo-preview hidden" id="logoPreview" alt="Prévia da logomarca da loja">
+    <span id="logoStarPreview" style="font-size:44px" title="Estrela padrão">⭐</span>
+    <label class="grow">1) Escolher a imagem da logomarca
+      <input type="file" id="logoFile" accept="image/*"></label>
+  </div>
+  <p class="sub">Pode ser foto ou imagem da galeria do celular (PNG, JPG, WEBP ou foto do iPhone): ela é ajustada automaticamente. SVG não é aceito por segurança; exporte a logo em PNG.</p>
+  <div class="btn-row" style="margin-top:10px">
+    <button class="primary" id="logoSaveBtn">2) Salvar logomarca</button>
+    <button class="hidden" id="logoRemoveBtn">Remover logomarca</button>
+  </div>
+  <p class="msg" id="logoMsg"></p>
 </section>
 
 <div class="grid-2" id="opsGrid">
@@ -124,21 +142,7 @@
 
 <section class="card hidden" id="designCard">
   <h2>🎨 Design do cartão da loja <small>(editável somente para você, ADM)</small></h2>
-  <p class="sub">Organize quando quiser: logomarca, cores, texto do logo e símbolo dos carimbos. Vale para os próximos cartões gerados e atualizados na Carteira.</p>
-  <div style="margin:14px 0">
-    <p style="font-weight:700;margin:0 0 4px">🖼 Logomarca da loja</p>
-    <p class="sub">Aparece no topo deste painel, no lugar da estrela, e nas páginas do cliente da sua loja. Envie em PNG, JPG ou WEBP, até 1 MB — a imagem é ajustada automaticamente. Sem logomarca, fica a estrela padrão.</p>
-    <div class="btn-row" style="margin-top:10px;align-items:center">
-      <img class="logo-preview hidden" id="logoPreview" alt="Prévia da logomarca da loja">
-      <span id="logoStarPreview" style="font-size:44px" title="Estrela padrão">⭐</span>
-      <label class="grow">Escolher imagem<input type="file" id="logoFile" accept="image/png,image/jpeg,image/webp"></label>
-    </div>
-    <div class="btn-row" style="margin-top:10px">
-      <button class="primary hidden" id="logoSaveBtn">Salvar logomarca</button>
-      <button class="hidden" id="logoRemoveBtn">Remover logomarca</button>
-    </div>
-    <p class="msg" id="logoMsg"></p>
-  </div>
+  <p class="sub">Organize quando quiser: cores, texto do logo e símbolo dos carimbos. A logomarca fica no cartão 🖼 Logomarca da loja, no começo do painel. Vale para os próximos cartões gerados e atualizados na Carteira.</p>
   <div class="loyalty-card" id="designPreview" style="margin:14px 0">
     <img class="store-logo hidden" id="previewLogoImg" alt="Logomarca da loja">
     <div id="previewLogo" style="font-weight:800;font-size:22px">Sua Loja</div>
@@ -184,8 +188,8 @@
 <p class="footer-note">🔒 Nome e telefone dos clientes ficam criptografados no banco.</p>
 </div>
 
-<script src="/static/app.js"></script>
-<script src="/static/jsQR.js"></script>
+<script src="/static/app.js?v=2026-12-25-logo"></script>
+<script src="/static/jsQR.js?v=2026-12-25-logo"></script>
 <script>
 let me=null,business=null,customers=[];
 function showMsg(t,ok=true){$("#msg").textContent=t;$("#msg").className="msg "+(ok?"ok":"bad");if(ok)toast(t)}
@@ -223,6 +227,7 @@ async function refresh(){
       fill("#locationForm",["latitude","longitude","max_distance_m","relevant_text"]);
       updateDesignPreview();renderLogo();
     }
+    if(!business)renderLogo();
     if(me.role==="superadmin")await renderSuperBusinesses();
     if((me.role==="admin"||me.role==="superadmin")&&business){
       const alerts=await api("/api/alerts");
@@ -251,6 +256,7 @@ async function renderSuperBusinesses(){
     <td>${b.customers}</td>
     <td>${b.active?'<span class="ok">Ativa</span>':'<span class="bad">Desativada</span>'}</td>
     <td><div class="btn-row">
+      <button data-super-logo="${b.id}" data-name="${esc(b.name)}" data-logo="${esc(b.logo_url||"")}">🖼 Logomarca</button>
       <button data-super-toggle="${b.id}" data-active="${b.active?"0":"1"}">${b.active?"Desativar":"Reativar"}</button>
       <button data-super-delete="${b.id}" data-name="${esc(b.name)}" data-slug="${esc(b.slug)}">🗑 Excluir</button>
     </div></td></tr>`).join("")
@@ -283,6 +289,16 @@ $("#superBusinessForm").addEventListener("submit",async ev=>{
   }catch(e){showMsg(e.message,false)}
 });
 document.addEventListener("click",async ev=>{
+  const logoBtn=ev.target.closest("[data-super-logo]");
+  if(logoBtn){
+    logoTarget={id:Number(logoBtn.dataset.superLogo),
+      name:logoBtn.dataset.name,logo_url:logoBtn.dataset.logo||null};
+    pendingLogo=null;$("#logoFile").value="";
+    renderLogo();goToLogoEditor();
+    logoSay(`Trocando a logomarca da loja ${logoTarget.name}: `+
+      `escolha a imagem e toque em Salvar logomarca.`,true);
+    return;
+  }
   const del=ev.target.closest("[data-super-delete]");
   if(del){
     const typed=prompt(
@@ -453,15 +469,36 @@ $("#businessForm").addEventListener("submit",async ev=>{ev.preventDefault();
   for(const k of ["goal_points","points_per_purchase","welcome_points"])body[k]=Number(body[k]);
   try{await saveBusiness(body,"Regras salvas. ✅")}catch(e){showMsg(e.message,false)}});
 let pendingLogo=null;
+// Loja cuja logomarca está sendo editada: a do próprio login, ou a
+// escolhida na lista do ADM geral (dono do sistema).
+let logoTarget=null;
+function logoSay(text,ok){
+  const el=$("#logoMsg");el.textContent=text;
+  el.className="msg "+(ok?"ok":"bad");
+  if(!ok)showMsg(text,false);
+}
+function currentLogoTarget(){
+  if(logoTarget)return logoTarget;
+  if(business)return{id:business.id,name:business.name,
+    logo_url:business.logo_url};
+  return null;
+}
 function renderLogo(){
-  // Logomarca da loja no topo do painel (no lugar da estrela), na
-  // prévia do design e na seção de envio. Sem logo: estrela padrão.
-  const url=business&&business.logo_url;
-  $("#brandLogo").innerHTML=url
-    ?`<img src="${esc(url)}" alt="Logomarca da loja">`:"⭐";
+  // Estrela do topo vira a logomarca da loja do login; o cartão de
+  // edição mostra a loja alvo (a própria ou a escolhida no ADM geral).
+  const ownUrl=business&&business.logo_url;
+  $("#brandLogo").innerHTML=ownUrl
+    ?`<img src="${esc(ownUrl)}" alt="Logomarca da loja">`:"⭐";
   const preview=$("#previewLogoImg");
-  if(url){preview.src=url;preview.classList.remove("hidden")}
+  if(ownUrl){preview.src=ownUrl;preview.classList.remove("hidden")}
   else{preview.removeAttribute("src");preview.classList.add("hidden")}
+  const target=currentLogoTarget();
+  $("#logoForWho").textContent=target
+    ?`Logomarca da loja ${target.name}: aparece no topo do painel `+
+     `dela, no lugar da estrela ⭐, e nas páginas do cliente dela. `+
+     `Sem logomarca, fica a estrela padrão.`
+    :"Escolha uma loja na lista do ADM geral e toque em 🖼 Logomarca nela.";
+  const url=target&&target.logo_url;
   if(!pendingLogo){
     const img=$("#logoPreview");
     if(url){img.src=url;img.classList.remove("hidden");
@@ -470,63 +507,121 @@ function renderLogo(){
       $("#logoStarPreview").classList.remove("hidden")}
   }
   $("#logoRemoveBtn").classList.toggle("hidden",!url);
-  $("#logoSaveBtn").classList.toggle("hidden",!pendingLogo);
 }
-$("#logoFile").addEventListener("change",ev=>{
+function goToLogoEditor(){
+  $("#logoCard").classList.remove("hidden");
+  $("#logoCard").scrollIntoView({behavior:"smooth",block:"start"});
+}
+$("#logoTopBtn").addEventListener("click",()=>{
+  if(me&&me.role==="superadmin"&&!business){
+    $("#superCard").scrollIntoView({behavior:"smooth",block:"start"});
+    showMsg("Escolha a loja na lista e toque em 🖼 Logomarca nela.");
+    return;
+  }
+  goToLogoEditor();
+});
+$("#brandLogo").addEventListener("click",()=>$("#logoTopBtn").click());
+$("#logoFile").addEventListener("change",async ev=>{
   const file=ev.target.files[0];pendingLogo=null;renderLogo();
   if(!file)return;
-  const fail=t=>{$("#logoMsg").textContent=t;
-    $("#logoMsg").className="msg bad";ev.target.value=""};
-  if(!["image/png","image/jpeg","image/webp"].includes(file.type)){
-    fail("Formato não aceito: envie a logomarca em PNG, JPG ou WEBP "+
-         "(SVG não é aceito por segurança; exporte a logo em PNG).");
+  const fail=t=>{logoSay(t,false);ev.target.value=""};
+  const name=(file.name||"").toLowerCase();
+  if(file.type==="image/svg+xml"||name.endsWith(".svg")){
+    fail("Formato não aceito: SVG pode carregar código escondido. "+
+         "Exporte a logomarca em PNG e envie de novo.");
     return}
-  if(file.size>1024*1024){
-    fail("A imagem é grande demais: envie uma logomarca de até 1 MB.");
+  if(file.type&&!file.type.startsWith("image/")){
+    fail("Isso não parece uma imagem. Escolha a logomarca em PNG, "+
+         "JPG ou uma foto da galeria do celular.");
     return}
-  const objectUrl=URL.createObjectURL(file);
-  const image=new Image();
-  image.onload=()=>{
-    // Reduz no navegador para no máximo 512 px antes de enviar:
-    // sobe rápido do celular e o servidor confere tudo de novo.
-    const scale=Math.min(1,512/Math.max(image.width,image.height));
+  // Foto de celular passa fácil de 1 MB: aceita grande e reduz aqui
+  // mesmo, antes de enviar. Só recusa arquivo absurdamente grande.
+  if(file.size>20*1024*1024){
+    fail("A imagem é grande demais até para ajustar: escolha uma "+
+         "logomarca menor, de preferência em PNG ou JPG.");
+    return}
+  try{
+    let bitmap=null;
+    if(window.createImageBitmap){
+      try{bitmap=await createImageBitmap(file)}catch(e){bitmap=null}
+    }
+    if(!bitmap){
+      const objectUrl=URL.createObjectURL(file);
+      try{
+        bitmap=await new Promise((resolve,reject)=>{
+          const image=new Image();
+          image.onload=()=>resolve(image);
+          image.onerror=reject;
+          image.src=objectUrl;
+        });
+      }finally{URL.revokeObjectURL(objectUrl)}
+    }
+    const w=bitmap.width,h=bitmap.height;
+    if(!w||!h)throw new Error("sem dimensões");
+    const scale=Math.min(1,512/Math.max(w,h));
     const canvas=document.createElement("canvas");
-    canvas.width=Math.max(1,Math.round(image.width*scale));
-    canvas.height=Math.max(1,Math.round(image.height*scale));
-    canvas.getContext("2d").drawImage(image,0,0,canvas.width,canvas.height);
-    URL.revokeObjectURL(objectUrl);
-    pendingLogo=file.type==="image/jpeg"
-      ?canvas.toDataURL("image/jpeg",0.9):canvas.toDataURL("image/png");
+    canvas.width=Math.max(1,Math.round(w*scale));
+    canvas.height=Math.max(1,Math.round(h*scale));
+    canvas.getContext("2d").drawImage(bitmap,0,0,canvas.width,canvas.height);
+    if(bitmap.close)bitmap.close();
+    pendingLogo=canvas.toDataURL("image/png");
     const preview=$("#logoPreview");
     preview.src=pendingLogo;preview.classList.remove("hidden");
     $("#logoStarPreview").classList.add("hidden");
-    $("#logoMsg").textContent="Confira a prévia e toque em Salvar logomarca.";
-    $("#logoMsg").className="msg ok";renderLogo();
-  };
-  image.onerror=()=>{URL.revokeObjectURL(objectUrl);
-    fail("Não consegui ler essa imagem; tente outro arquivo PNG, JPG ou WEBP.")};
-  image.src=objectUrl;
+    logoSay("Prévia pronta. Agora toque em 2) Salvar logomarca.",true);
+    renderLogo();
+  }catch(e){
+    fail("Não consegui ler essa imagem neste aparelho. Tente uma "+
+         "logomarca em PNG ou JPG (foto do iPhone em HEIC às vezes "+
+         "não abre no navegador; nesse caso, envie um print da logo "+
+         "ou exporte em PNG).");
+  }
 });
 $("#logoSaveBtn").addEventListener("click",async()=>{
-  if(!pendingLogo||!business)return;
+  const target=currentLogoTarget();
+  if(!target){
+    logoSay("Escolha primeiro a loja: na lista do ADM geral, toque "+
+      "em 🖼 Logomarca na loja certa.",false);
+    return}
+  if(!pendingLogo){
+    logoSay("Falta o passo 1: toque em Escolher a imagem da "+
+      "logomarca, confira a prévia e depois salve.",false);
+    return}
+  const btn=$("#logoSaveBtn");btn.disabled=true;
+  btn.textContent="Salvando logomarca…";
   try{
-    const r=await api(`/api/businesses/${business.id}/logo`,
+    const r=await api(`/api/businesses/${target.id}/logo`,
       {method:"PUT",body:JSON.stringify({image_base64:pendingLogo})});
     pendingLogo=null;$("#logoFile").value="";
-    business.logo_url=r.logo_url;business.has_logo=true;renderLogo();
-    showMsg("Logomarca salva. 🖼 Já aparece no painel e para os clientes.");
+    if(business&&business.id===target.id){
+      business.logo_url=r.logo_url;business.has_logo=true}
+    if(logoTarget&&logoTarget.id===target.id)
+      logoTarget.logo_url=r.logo_url;
+    renderLogo();
+    logoSay(`Logomarca da loja ${target.name} salva. 🖼 A estrela `+
+      `já virou a sua marca no painel e para os clientes.`,true);
+    showMsg("Logomarca salva. 🖼");
     refresh();
-  }catch(e){$("#logoMsg").textContent=e.message;
-    $("#logoMsg").className="msg bad"}
+  }catch(e){
+    logoSay("Não consegui salvar a logomarca: "+e.message+
+      " Confira a internet e tente de novo.",false);
+  }finally{btn.disabled=false;btn.textContent="2) Salvar logomarca"}
 });
 $("#logoRemoveBtn").addEventListener("click",async()=>{
-  if(!business||!confirm("Remover a logomarca? As telas voltam para a estrela padrão."))return;
+  const target=currentLogoTarget();
+  if(!target)return;
+  if(!confirm(`Remover a logomarca da loja ${target.name}? `+
+    `As telas voltam para a estrela padrão.`))return;
   try{
-    await api(`/api/businesses/${business.id}/logo`,{method:"DELETE"});
+    await api(`/api/businesses/${target.id}/logo`,{method:"DELETE"});
     pendingLogo=null;$("#logoFile").value="";
-    business.logo_url=null;business.has_logo=false;renderLogo();
-    showMsg("Logomarca removida. ⭐ Voltou a estrela padrão.");refresh();
-  }catch(e){showMsg(e.message,false)}
+    if(business&&business.id===target.id){
+      business.logo_url=null;business.has_logo=false}
+    if(logoTarget&&logoTarget.id===target.id)logoTarget.logo_url=null;
+    renderLogo();
+    logoSay("Logomarca removida. ⭐ Voltou a estrela padrão.",true);
+    refresh();
+  }catch(e){logoSay("Não consegui remover: "+e.message,false)}
 });
 function updateDesignPreview(){
   const f=$("#designForm");if(!f||!business)return;
@@ -575,6 +670,12 @@ $("#refreshBtn").addEventListener("click",()=>{refresh();toast("Atualizado. ↻"
 (async()=>{if(!getToken()){location.href="/";return}
   try{me=await api("/api/auth/me")}catch{setToken("");location.href="/";return}
   $("#who").textContent=`${me.username} · ${me.role==="superadmin"?"ADM geral (dono do sistema)":me.role==="admin"?"Dono/ADM da loja":"Caixa"}`;
+  if(me.role==="admin"||me.role==="superadmin"){
+    // Logomarca sempre visível para quem pode trocar: ADM da loja e
+    // ADM geral (mesmo sem loja vinculada, ele escolhe na lista).
+    $("#logoCard").classList.remove("hidden");
+    $("#logoTopBtn").classList.remove("hidden");
+  }
   if((me.role==="admin"||me.role==="superadmin")&&me.business_id)
     ["#settingsCard","#designCard","#locationCard","#alertsCard"]
     .forEach(id=>$(id).classList.remove("hidden"));

@@ -32,3 +32,5 @@ video{width:100%;max-width:480px;border-radius:14px;background:#000}.qr-img{widt
 .check-row input{width:auto;margin-top:3px;transform:scale(1.25)}
 .alert-item{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;border:1.5px solid var(--sun);background:#fdf6e0;border-radius:14px;padding:12px 14px;margin:10px 0;color:#22301f}
 .change-row{border:1.5px solid var(--line);border-radius:14px;padding:12px 14px;margin:10px 0}
+
+button.logo{border:none;padding:0;cursor:pointer;font:inherit}
