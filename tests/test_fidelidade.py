@@ -1058,15 +1058,22 @@ def test_logomarca_da_loja_envia_aparece_e_remove(client, tmp_path):
     assert client.request(
         "DELETE", f"/api/businesses/{store_b['id']}/logo",
         headers=caixa_b).status_code == 403
-    # ADM geral (dono do sistema) troca a logo de loja que ele
-    # gerencia, pela seção ADM geral — pedido de Eduardo em
-    # 2026-12-25, quando a opção nem apareceu para ele. Depois ele
-    # remove e o ADM da loja envia a dele abaixo.
-    by_super = client.put(f"/api/businesses/{store_b['id']}/logo",
-                          headers=super_admin, json=logo)
-    assert by_super.status_code == 200, by_super.text
+    # ADM geral NÃO troca a logomarca das lojas que gerencia —
+    # pedido de Eduardo em 2026-12-25: cada loja cuida da própria
+    # marca. Tentativa dele leva 403 e a logo não muda.
+    assert client.put(f"/api/businesses/{store_b['id']}/logo",
+                      headers=super_admin, json=logo).status_code == 403
     assert client.request(
         "DELETE", f"/api/businesses/{store_b['id']}/logo",
+        headers=super_admin).status_code == 403
+    assert client.get(
+        "/api/public/businesses/pizzaria-do-ze").json()["logo_url"] is None
+    # Na loja vinculada a ele, onde é o ADM daquela loja, ele pode.
+    own = client.put(f"/api/businesses/{demo['id']}/logo",
+                     headers=super_admin, json=logo)
+    assert own.status_code == 200, own.text
+    assert client.request(
+        "DELETE", f"/api/businesses/{demo['id']}/logo",
         headers=super_admin).status_code == 200
 
     # ADM da loja envia: aparece no painel dele, no cadastro e no
@@ -1263,8 +1270,10 @@ def test_jsqr_decodifica_qr_gerado_pelo_sistema(client, tmp_path):
 def test_logomarca_aparece_obvia_e_sem_cache_velho(client, tmp_path):
     """Regressão 2026-12-25: Eduardo, no iPhone, não achou a opção de
     logomarca em nenhum login. O cartão de edição precisa estar no
-    começo do painel, com botão no topo, estrela clicável, botão por
-    loja na lista do ADM geral e páginas sem cache velho."""
+    começo do painel, com botão no topo, estrela clicável e páginas
+    sem cache velho. Depois ele pediu: ADM geral sem botão de logo
+    nas lojas da lista (cada loja cuida da própria marca) e botão
+    de minimizar a seção, com estado lembrado no navegador."""
     super_admin = login(client)
     store_b = create_store(client, super_admin).json()
     admin_b = login(client, "pizzariaze", "pizza12345")
@@ -1285,8 +1294,17 @@ def test_logomarca_aparece_obvia_e_sem_cache_velho(client, tmp_path):
     assert html.index('id="logoCard"') < html.index('id="customersCard"')
     assert 'id="logoFile"' in html and 'accept="image/*"' in html
     assert "2) Salvar logomarca" in html
-    # ADM geral escolhe a loja na lista dele.
-    assert "data-super-logo" in html
+    # ADM geral NÃO tem botão de logomarca nas lojas da lista dele.
+    assert "data-super-logo" not in html
+    # Minimizar/expandir a seção, acessível e lembrado no aparelho.
+    assert 'id="logoToggleBtn"' in html
+    assert 'aria-expanded' in html and 'aria-controls="logoCardBody"' in html
+    assert 'id="logoCardBody"' in html
+    assert "Minimizar" in html and "Expandir" in html
+    assert "localStorage" in html
+    assert "fidelidade.logoCardMinimized" in html
+    # Botão do topo/estrela expandem a seção antes de rolar até ela.
+    assert "setLogoCollapsed(false)" in html
     # Foto de celular grande é reduzida no navegador, não recusada
     # de cara; erro sempre aparece na tela (logoSay/showMsg).
     assert "20*1024*1024" in html
@@ -1301,21 +1319,23 @@ def test_logomarca_aparece_obvia_e_sem_cache_velho(client, tmp_path):
     assert client.put(f"/api/businesses/{demo['id']}/logo",
                       headers=admin_b, json=logo).status_code == 403
 
-    # ADM geral sem loja vinculada (excluiu a própria) continua
-    # conseguindo trocar a logo das lojas que gerencia.
+    # ADM geral sem loja vinculada (excluiu a própria) também não
+    # troca a logo de loja nenhuma: 403 e nada muda.
     assert client.request(
         "DELETE", f"/api/super/businesses/{demo['id']}",
         headers=super_admin,
         json={"confirm": demo["slug"]}).status_code == 200
     me = client.get("/api/auth/me", headers=super_admin).json()
     assert me["business_id"] is None
-    sent = client.put(f"/api/businesses/{store_b['id']}/logo",
-                      headers=super_admin, json=logo)
-    assert sent.status_code == 200, sent.text
+    assert client.put(f"/api/businesses/{store_b['id']}/logo",
+                      headers=super_admin, json=logo).status_code == 403
+    assert client.request(
+        "DELETE", f"/api/businesses/{store_b['id']}/logo",
+        headers=super_admin).status_code == 403
     assert client.get(
-        "/api/public/businesses/pizzaria-do-ze").json()["logo_url"]
+        "/api/public/businesses/pizzaria-do-ze").json()["logo_url"] is None
 
-    # E o ADM da loja troca a dele normalmente depois disso.
+    # Quem troca é o ADM da própria loja, normalmente.
     sent_b = client.put(f"/api/businesses/{store_b['id']}/logo",
                         headers=admin_b,
                         json={"image_base64": _logo_base64(

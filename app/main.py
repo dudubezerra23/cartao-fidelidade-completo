@@ -541,15 +541,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(403, "isso é de outra loja")
 
     def ensure_logo_access(user: User, business_id: int) -> None:
-        """Logomarca é a marca pública da loja, não dado operacional:
-        o ADM da loja altera a da própria loja e o ADM geral (dono do
-        sistema, que cadastra as lojas) altera a de qualquer loja que
-        ele gerencia — inclusive sem loja vinculada ao login dele,
-        que era o caso do Eduardo e fazia a opção nem aparecer.
-        Caixa nunca (require_admin já barra) e ADM de uma loja nunca
-        mexe na logo de outra."""
-        if user.role == "superadmin":
-            return
+        """Logomarca é de cada loja: só o ADM da própria loja altera
+        ou remove a dela. Pedido de Eduardo em 2026-12-25: o ADM
+        geral NÃO tem acesso à troca de logomarca das lojas que
+        gerencia — cada loja cuida da própria marca. Ele só altera
+        a da loja vinculada ao login dele, onde é o ADM daquela
+        loja. Caixa nunca (require_admin já barra)."""
         ensure_business_access(user, business_id)
 
     def audit(db, actor, action, detail=None):
@@ -988,9 +985,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def set_business_logo(business_id: int, data: LogoIn,
                           db: Session = Depends(get_db),
                           admin: User = Depends(require_admin)):
-        """Envia/troca a logomarca da loja. ADM da loja só na própria;
-        ADM geral (dono do sistema) em qualquer loja que ele gerencia,
-        pela seção ADM geral; caixa leva 403. A imagem fica no banco,
+        """Envia/troca a logomarca da loja. Só o ADM da própria loja
+        (o ADM geral apenas na loja vinculada a ele, nunca nas lojas
+        que gerencia); caixa leva 403. A imagem fica no banco,
         redimensionada, para sobreviver aos deploys do Render."""
         business = db.get(Business, business_id)
         if business is None:

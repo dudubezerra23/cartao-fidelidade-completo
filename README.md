@@ -156,10 +156,12 @@ Apple continua precisando do certificado Apple Developer.
 No painel, **somente a conta ADM (dono)** vê e altera:
 
 - **🖼 Logomarca da loja** — cartão próprio no começo do painel e
-  botão "🖼 Logomarca" no topo (a estrela também é clicável). O ADM
-  da loja troca a marca da própria loja; o ADM geral troca a de
-  qualquer loja que gerencia, pelo botão 🖼 Logomarca na lista dele;
-  o caixa não altera. Aceita PNG, JPG, WEBP e foto da galeria do
+  botão "🖼 Logomarca" no topo (a estrela também é clicável), com
+  botão **Minimizar/Expandir** para recolher a seção (o estado fica
+  lembrado no navegador do aparelho). Só o ADM da própria loja
+  troca a marca dela: o ADM geral não altera a logomarca das lojas
+  que gerencia, apenas a da loja vinculada ao login dele; o caixa
+  não altera. Aceita PNG, JPG, WEBP e foto da galeria do
   celular (reduzida no navegador e conferida/redimensionada pelo
   servidor); SVG é recusado por segurança. A logomarca aparece no
   topo do painel da loja, no lugar da estrela, e nas páginas do

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Cartão Fidelidade — Painel da Loja</title>
-<link rel="stylesheet" href="/static/app.css?v=2026-12-25-logo">
+<link rel="stylesheet" href="/static/app.css?v=2026-12-25-logo-so-loja">
 </head>
 <body>
 <div class="shell">
@@ -60,7 +60,11 @@
 </section>
 
 <section class="card hidden" id="logoCard">
-  <h2>🖼 Logomarca da loja <small>(no lugar da estrela ⭐)</small></h2>
+  <div class="btn-row" style="justify-content:space-between">
+    <h2>🖼 Logomarca da loja <small>(no lugar da estrela ⭐)</small></h2>
+    <button type="button" id="logoToggleBtn" aria-expanded="true" aria-controls="logoCardBody">Minimizar ▴</button>
+  </div>
+  <div id="logoCardBody">
   <p class="sub" id="logoForWho">Aparece no topo deste painel, no lugar da estrela, e nas páginas do cliente da loja. Sem logomarca, fica a estrela padrão.</p>
   <div class="btn-row" style="margin-top:12px;align-items:center">
     <img class="logo-preview hidden" id="logoPreview" alt="Prévia da logomarca da loja">
@@ -74,6 +78,7 @@
     <button class="hidden" id="logoRemoveBtn">Remover logomarca</button>
   </div>
   <p class="msg" id="logoMsg"></p>
+  </div>
 </section>
 
 <div class="grid-2" id="opsGrid">
@@ -188,8 +193,8 @@
 <p class="footer-note">🔒 Nome e telefone dos clientes ficam criptografados no banco.</p>
 </div>
 
-<script src="/static/app.js?v=2026-12-25-logo"></script>
-<script src="/static/jsQR.js?v=2026-12-25-logo"></script>
+<script src="/static/app.js?v=2026-12-25-logo-so-loja"></script>
+<script src="/static/jsQR.js?v=2026-12-25-logo-so-loja"></script>
 <script>
 let me=null,business=null,customers=[];
 function showMsg(t,ok=true){$("#msg").textContent=t;$("#msg").className="msg "+(ok?"ok":"bad");if(ok)toast(t)}
@@ -256,7 +261,6 @@ async function renderSuperBusinesses(){
     <td>${b.customers}</td>
     <td>${b.active?'<span class="ok">Ativa</span>':'<span class="bad">Desativada</span>'}</td>
     <td><div class="btn-row">
-      <button data-super-logo="${b.id}" data-name="${esc(b.name)}" data-logo="${esc(b.logo_url||"")}">🖼 Logomarca</button>
       <button data-super-toggle="${b.id}" data-active="${b.active?"0":"1"}">${b.active?"Desativar":"Reativar"}</button>
       <button data-super-delete="${b.id}" data-name="${esc(b.name)}" data-slug="${esc(b.slug)}">🗑 Excluir</button>
     </div></td></tr>`).join("")
@@ -289,16 +293,6 @@ $("#superBusinessForm").addEventListener("submit",async ev=>{
   }catch(e){showMsg(e.message,false)}
 });
 document.addEventListener("click",async ev=>{
-  const logoBtn=ev.target.closest("[data-super-logo]");
-  if(logoBtn){
-    logoTarget={id:Number(logoBtn.dataset.superLogo),
-      name:logoBtn.dataset.name,logo_url:logoBtn.dataset.logo||null};
-    pendingLogo=null;$("#logoFile").value="";
-    renderLogo();goToLogoEditor();
-    logoSay(`Trocando a logomarca da loja ${logoTarget.name}: `+
-      `escolha a imagem e toque em Salvar logomarca.`,true);
-    return;
-  }
   const del=ev.target.closest("[data-super-delete]");
   if(del){
     const typed=prompt(
@@ -469,23 +463,22 @@ $("#businessForm").addEventListener("submit",async ev=>{ev.preventDefault();
   for(const k of ["goal_points","points_per_purchase","welcome_points"])body[k]=Number(body[k]);
   try{await saveBusiness(body,"Regras salvas. ✅")}catch(e){showMsg(e.message,false)}});
 let pendingLogo=null;
-// Loja cuja logomarca está sendo editada: a do próprio login, ou a
-// escolhida na lista do ADM geral (dono do sistema).
-let logoTarget=null;
+// A logomarca é de cada loja: só o ADM da própria loja altera a
+// dela. O ADM geral não troca a logo das lojas que gerencia — só a
+// da loja vinculada ao login dele, onde ele é o ADM daquela loja.
 function logoSay(text,ok){
   const el=$("#logoMsg");el.textContent=text;
   el.className="msg "+(ok?"ok":"bad");
   if(!ok)showMsg(text,false);
 }
 function currentLogoTarget(){
-  if(logoTarget)return logoTarget;
   if(business)return{id:business.id,name:business.name,
     logo_url:business.logo_url};
   return null;
 }
 function renderLogo(){
   // Estrela do topo vira a logomarca da loja do login; o cartão de
-  // edição mostra a loja alvo (a própria ou a escolhida no ADM geral).
+  // edição é sempre o da própria loja.
   const ownUrl=business&&business.logo_url;
   $("#brandLogo").innerHTML=ownUrl
     ?`<img src="${esc(ownUrl)}" alt="Logomarca da loja">`:"⭐";
@@ -497,7 +490,7 @@ function renderLogo(){
     ?`Logomarca da loja ${target.name}: aparece no topo do painel `+
      `dela, no lugar da estrela ⭐, e nas páginas do cliente dela. `+
      `Sem logomarca, fica a estrela padrão.`
-    :"Escolha uma loja na lista do ADM geral e toque em 🖼 Logomarca nela.";
+    :"A logomarca é cuidada pelo ADM de cada loja, no painel dela.";
   const url=target&&target.logo_url;
   if(!pendingLogo){
     const img=$("#logoPreview");
@@ -507,19 +500,42 @@ function renderLogo(){
       $("#logoStarPreview").classList.remove("hidden")}
   }
   $("#logoRemoveBtn").classList.toggle("hidden",!url);
+  initLogoCollapsed();
 }
+const LOGO_COLLAPSED_KEY="fidelidade.logoCardMinimized";
+let logoCollapseReady=false;
+function setLogoCollapsed(collapsed,remember=true){
+  $("#logoCardBody").classList.toggle("hidden",collapsed);
+  const btn=$("#logoToggleBtn");
+  btn.setAttribute("aria-expanded",String(!collapsed));
+  btn.textContent=collapsed?"Expandir ▾":"Minimizar ▴";
+  if(remember){
+    try{localStorage.setItem(LOGO_COLLAPSED_KEY,collapsed?"1":"0")}
+    catch(e){}
+  }
+}
+function initLogoCollapsed(){
+  // Primeira vez neste aparelho: quem já tem logo salva começa com
+  // a seção recolhida (já configurou); quem não tem, expandida,
+  // para achar a opção. Depois vale o que a pessoa escolher.
+  if(logoCollapseReady)return;
+  logoCollapseReady=true;
+  let saved=null;
+  try{saved=localStorage.getItem(LOGO_COLLAPSED_KEY)}catch(e){}
+  if(saved==="1"||saved==="0")setLogoCollapsed(saved==="1",false);
+  else setLogoCollapsed(Boolean(business&&business.has_logo),false);
+}
+$("#logoToggleBtn").addEventListener("click",()=>{
+  const collapsed=$("#logoCardBody").classList.contains("hidden");
+  setLogoCollapsed(!collapsed);
+});
 function goToLogoEditor(){
+  if(!business||!me||me.role==="caixa")return;
   $("#logoCard").classList.remove("hidden");
+  setLogoCollapsed(false);
   $("#logoCard").scrollIntoView({behavior:"smooth",block:"start"});
 }
-$("#logoTopBtn").addEventListener("click",()=>{
-  if(me&&me.role==="superadmin"&&!business){
-    $("#superCard").scrollIntoView({behavior:"smooth",block:"start"});
-    showMsg("Escolha a loja na lista e toque em 🖼 Logomarca nela.");
-    return;
-  }
-  goToLogoEditor();
-});
+$("#logoTopBtn").addEventListener("click",()=>goToLogoEditor());
 $("#brandLogo").addEventListener("click",()=>$("#logoTopBtn").click());
 $("#logoFile").addEventListener("change",async ev=>{
   const file=ev.target.files[0];pendingLogo=null;renderLogo();
@@ -580,8 +596,8 @@ $("#logoFile").addEventListener("change",async ev=>{
 $("#logoSaveBtn").addEventListener("click",async()=>{
   const target=currentLogoTarget();
   if(!target){
-    logoSay("Escolha primeiro a loja: na lista do ADM geral, toque "+
-      "em 🖼 Logomarca na loja certa.",false);
+    logoSay("Seu login não tem uma loja vinculada: a logomarca é "+
+      "trocada pelo ADM de cada loja, no painel dela.",false);
     return}
   if(!pendingLogo){
     logoSay("Falta o passo 1: toque em Escolher a imagem da "+
@@ -595,8 +611,6 @@ $("#logoSaveBtn").addEventListener("click",async()=>{
     pendingLogo=null;$("#logoFile").value="";
     if(business&&business.id===target.id){
       business.logo_url=r.logo_url;business.has_logo=true}
-    if(logoTarget&&logoTarget.id===target.id)
-      logoTarget.logo_url=r.logo_url;
     renderLogo();
     logoSay(`Logomarca da loja ${target.name} salva. 🖼 A estrela `+
       `já virou a sua marca no painel e para os clientes.`,true);
@@ -617,7 +631,6 @@ $("#logoRemoveBtn").addEventListener("click",async()=>{
     pendingLogo=null;$("#logoFile").value="";
     if(business&&business.id===target.id){
       business.logo_url=null;business.has_logo=false}
-    if(logoTarget&&logoTarget.id===target.id)logoTarget.logo_url=null;
     renderLogo();
     logoSay("Logomarca removida. ⭐ Voltou a estrela padrão.",true);
     refresh();
@@ -670,9 +683,10 @@ $("#refreshBtn").addEventListener("click",()=>{refresh();toast("Atualizado. ↻"
 (async()=>{if(!getToken()){location.href="/";return}
   try{me=await api("/api/auth/me")}catch{setToken("");location.href="/";return}
   $("#who").textContent=`${me.username} · ${me.role==="superadmin"?"ADM geral (dono do sistema)":me.role==="admin"?"Dono/ADM da loja":"Caixa"}`;
-  if(me.role==="admin"||me.role==="superadmin"){
-    // Logomarca sempre visível para quem pode trocar: ADM da loja e
-    // ADM geral (mesmo sem loja vinculada, ele escolhe na lista).
+  if((me.role==="admin"||me.role==="superadmin")&&me.business_id){
+    // Logomarca visível só para quem pode trocar: o ADM da própria
+    // loja. ADM geral sem loja vinculada não vê o cartão, porque
+    // cada loja cuida da própria marca.
     $("#logoCard").classList.remove("hidden");
     $("#logoTopBtn").classList.remove("hidden");
   }
