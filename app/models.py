@@ -61,6 +61,16 @@ class Business(Base):
     # Design do cartão (editável somente pelo ADM/dono no painel)
     logo_text: Mapped[str | None] = mapped_column(String(60), nullable=True)
     strip_symbol: Mapped[str] = mapped_column(String(10), default="★")
+    # Logomarca da loja (imagem enviada pelo ADM da loja). Fica NO
+    # BANCO, não em arquivo do servidor: no Render o sistema de
+    # arquivos é efêmero e a logo sumiria a cada deploy/reinício.
+    # Guardada já redimensionada/comprimida pelo servidor, em base64.
+    # Sem logo (NULL), as telas mostram a estrela padrão.
+    logo_image: Mapped[str | None] = mapped_column(Text, nullable=True)
+    logo_content_type: Mapped[str | None] = mapped_column(
+        String(40), nullable=True)
+    logo_updated_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True)
     # Raio (metros) em que o cartão aparece na tela perto da loja
     max_distance_m: Mapped[int] = mapped_column(Integer, default=200)
     active: Mapped[bool] = mapped_column(Boolean, default=True)

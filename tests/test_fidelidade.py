@@ -1008,7 +1008,7 @@ def test_aviso_expiracao_no_cadastro_cartao_e_termos(client):
     assert "3 meses sem comprar" in public["inactivity_notice"]
     assert "excluídos" in public["inactivity_notice"]
     assert "3 meses sem comprar/pontuar" in public["terms_text"]
-    assert public["terms_version"] == "2026-12-24-v2"
+    assert public["terms_version"] == "2026-12-24-v3"
     # Faixa visível na página de cadastro, sem travar o formulário.
     page = client.get("/loja/acai-do-cais").text
     assert "Validade do cartão" in page
@@ -1021,3 +1021,236 @@ def test_aviso_expiracao_no_cadastro_cartao_e_termos(client):
     assert card["customer"]["expires_at"]
     assert "3 meses" in card["customer"]["inactivity_notice"]
 
+
+
+def _logo_base64(fmt="PNG", size=(120, 80), color=(200, 30, 30, 255)):
+    import base64 as _base64
+
+    from PIL import Image
+    buffer = io.BytesIO()
+    mode = "RGBA" if fmt == "PNG" else "RGB"
+    Image.new(mode, size, color if mode == "RGBA" else color[:3]).save(
+        buffer, format=fmt)
+    return _base64.b64encode(buffer.getvalue()).decode()
+
+
+def test_logomarca_da_loja_envia_aparece_e_remove(client, tmp_path):
+    super_admin = login(client)  # ADM geral vinculado à loja demo
+    store_b = create_store(client, super_admin).json()
+    admin_b = login(client, "pizzariaze", "pizza12345")
+    client.post("/api/users", headers=admin_b, json={
+        "username": "caixapizza", "password": "caixa12345",
+        "role": "caixa"})
+    caixa_b = login(client, "caixapizza", "caixa12345")
+    demo = client.get("/api/businesses", headers=super_admin).json()[0]
+
+    # Sem logo: payload sem logo_url e rota da imagem 404 (estrela).
+    assert demo["has_logo"] is False and demo["logo_url"] is None
+    assert client.get(
+        "/api/public/businesses/pizzaria-do-ze/logo").status_code == 404
+    assert client.get(
+        "/api/public/businesses/pizzaria-do-ze").json()["logo_url"] is None
+
+    # Caixa não altera; ADM de outra loja e ADM geral (vinculado à
+    # demo) também não mexem na logo da loja B.
+    logo = {"image_base64": _logo_base64()}
+    assert client.put(f"/api/businesses/{store_b['id']}/logo",
+                      headers=caixa_b, json=logo).status_code == 403
+    assert client.put(f"/api/businesses/{store_b['id']}/logo",
+                      headers=super_admin, json=logo).status_code == 403
+    assert client.request(
+        "DELETE", f"/api/businesses/{store_b['id']}/logo",
+        headers=caixa_b).status_code == 403
+    assert client.request(
+        "DELETE", f"/api/businesses/{store_b['id']}/logo",
+        headers=super_admin).status_code == 403
+
+    # ADM da loja envia: aparece no painel dele, no cadastro e no
+    # cartão do cliente da loja dele — e só nela.
+    sent = client.put(f"/api/businesses/{store_b['id']}/logo",
+                      headers=admin_b, json=logo)
+    assert sent.status_code == 200, sent.text
+    assert sent.json()["has_logo"] is True
+    assert sent.json()["logo_url"].startswith(
+        "/api/public/businesses/pizzaria-do-ze/logo?v=")
+    mine = client.get("/api/businesses", headers=admin_b).json()
+    assert [b["slug"] for b in mine] == ["pizzaria-do-ze"]
+    assert mine[0]["has_logo"] is True and mine[0]["logo_url"]
+    # Operacional do ADM geral continua só com a loja dele, sem logo.
+    his = client.get("/api/businesses", headers=super_admin).json()
+    assert [b["slug"] for b in his] == ["acai-do-cais"]
+    assert his[0]["logo_url"] is None
+    public_b = client.get("/api/public/businesses/pizzaria-do-ze").json()
+    assert public_b["logo_url"] == sent.json()["logo_url"]
+    assert client.get(
+        "/api/public/businesses/acai-do-cais").json()["logo_url"] is None
+    image = client.get(public_b["logo_url"])
+    assert image.status_code == 200
+    assert image.headers["content-type"].startswith("image/png")
+    assert image.content.startswith(b"\x89PNG")
+    assert "max-age" in image.headers["cache-control"]
+    # Cache: ETag igual responde 304 sem baixar de novo.
+    assert client.get(
+        public_b["logo_url"],
+        headers={"If-None-Match": image.headers["etag"]}
+    ).status_code == 304
+    card_b = client.post(
+        "/api/public/businesses/pizzaria-do-ze/signup",
+        json={"name": "Maria Pizza", "phone": "(71) 96666-3333",
+              "accept_terms": True}).json()
+    assert card_b["business"]["logo_url"] == sent.json()["logo_url"]
+    # Páginas têm o lugar da logo (painel, cadastro e cartão).
+    assert 'id="brandLogo"' in client.get("/admin").text
+    assert "Salvar logomarca" in client.get("/admin").text
+    assert 'id="storeLogo"' in client.get("/loja/pizzaria-do-ze").text
+    assert 'id="storeLogo"' in client.get(
+        f"/cartao/{card_b['customer']['card_code']}").text
+
+    # Persiste após reiniciar o servidor (está no banco, não em arquivo).
+    client2 = TestClient(create_app(make_settings(tmp_path)))
+    admin_b2 = login(client2, "pizzariaze", "pizza12345")
+    assert client2.get("/api/businesses", headers=admin_b2
+                       ).json()[0]["has_logo"] is True
+    assert client2.get(
+        "/api/public/businesses/pizzaria-do-ze/logo").status_code == 200
+
+    # Remover volta para a estrela padrão em todo lugar.
+    removed = client2.request(
+        "DELETE", f"/api/businesses/{store_b['id']}/logo",
+        headers=admin_b2)
+    assert removed.status_code == 200, removed.text
+    assert removed.json() == {"ok": True, "has_logo": False,
+                              "logo_url": None}
+    assert client2.get(
+        "/api/public/businesses/pizzaria-do-ze/logo").status_code == 404
+    assert client2.get(
+        "/api/public/businesses/pizzaria-do-ze").json()["logo_url"] is None
+
+
+def test_logomarca_recusa_formato_invalido_e_grande_demais(client):
+    super_admin = login(client)
+    demo = client.get("/api/businesses", headers=super_admin).json()[0]
+    url = f"/api/businesses/{demo['id']}/logo"
+
+    import base64 as _base64
+    svg = _base64.b64encode(
+        b'<svg xmlns="http://www.w3.org/2000/svg">'
+        b"<script>alert(1)</script></svg>").decode()
+    refused = client.put(url, headers=super_admin,
+                         json={"image_base64": svg})
+    assert refused.status_code == 422
+    assert "PNG, JPG ou WEBP" in refused.json()["detail"]
+    assert "SVG" in refused.json()["detail"]
+
+    refused = client.put(url, headers=super_admin, json={
+        "image_base64": _base64.b64encode(b"isto nao e imagem").decode()})
+    assert refused.status_code == 422
+    assert "PNG, JPG ou WEBP" in refused.json()["detail"]
+
+    big = _base64.b64encode(b"\x89PNG" + b"0" * (1_048_576 + 1)).decode()
+    refused = client.put(url, headers=super_admin,
+                         json={"image_base64": big})
+    assert refused.status_code == 422
+    assert "1 MB" in refused.json()["detail"]
+
+    refused = client.put(url, headers=super_admin,
+                         json={"image_base64": "!!!nao-e-base64!!!"})
+    assert refused.status_code == 422
+
+    # JPG e WEBP válidos são aceitos; imagem enorme em pixels é
+    # redimensionada pelo servidor antes de guardar.
+    for fmt in ("JPEG", "WEBP"):
+        ok = client.put(url, headers=super_admin, json={
+            "image_base64": _logo_base64(fmt, size=(900, 900))})
+        assert ok.status_code == 200, ok.text
+        image = client.get(ok.json()["logo_url"])
+        assert image.status_code == 200
+        from PIL import Image
+        with Image.open(io.BytesIO(image.content)) as served:
+            assert max(served.size) <= 512
+        assert len(image.content) <= 512 * 1_024
+
+
+def test_termos_v3_com_clausula_da_camera_e_regra_3_meses(client):
+    public = client.get("/api/public/businesses/acai-do-cais").json()
+    assert public["terms_version"] == "2026-12-24-v3"
+    terms = public["terms_text"]
+    # Regra dos 3 meses continua, e entra a cláusula da câmera.
+    assert "3 meses sem comprar/pontuar" in terms
+    assert "Câmera para ler o QR Code" in terms
+    assert "só para ler o QR Code do seu cartão" in terms
+    assert "processada no próprio aparelho" in terms
+    assert "não é gravada, não é enviada para o servidor" in terms
+    # Aceite no cadastro guarda a versão nova.
+    card = signup(client)
+    admin = login(client)
+    customers = client.get("/api/customers", headers=admin).json()
+    assert customers[0]["terms_version"] == "2026-12-24-v3"
+    assert card["customer"]["card_code"] == customers[0]["card_code"]
+
+
+def test_painel_le_qr_pela_camera_sem_cdn(client):
+    page = client.get("/admin").text
+    # Leitor embutido no projeto, sem depender de CDN externo.
+    assert '<script src="/static/jsQR.js"></script>' in page
+    assert 'src="http' not in page and "src='http" not in page
+    # Pede permissão de câmera, prefere a traseira e tem fallback
+    # por canvas onde o BarcodeDetector não existe.
+    assert "getUserMedia" in page
+    assert 'facingMode:{ideal:"environment"}' in page
+    assert "BarcodeDetector" in page
+    assert "jsQR(frame.data" in page
+    assert 'id="camCanvas"' in page
+    # A mensagem antiga que travava o navegador dele sumiu.
+    assert "Este navegador não lê QR pela câmera" not in page
+    # Mensagens claras + alternativa de digitar o código.
+    assert "Permissão da câmera negada" in page
+    assert "Não achei uma câmera neste aparelho" in page
+    assert "câmera está ocupada por outro aplicativo" in page
+    assert "digite o código do cartão" in page
+    # Câmera desliga ao sair da tela; imagem não vai ao servidor.
+    assert 'addEventListener("pagehide",stopCam)' in page
+    assert "não é gravada nem enviada para o servidor" in page
+    # A biblioteca vendorizada é servida pelo próprio sistema.
+    library = client.get("/static/jsQR.js")
+    assert library.status_code == 200
+    assert "jsQR" in library.text
+    assert "Apache" in library.text  # licença respeitada no arquivo
+
+
+def test_jsqr_decodifica_qr_gerado_pelo_sistema(client, tmp_path):
+    # Decodificação de verdade: QR que o sistema gera para o cliente,
+    # lido pela biblioteca embutida (mesma que roda no navegador),
+    # a partir dos pixels da imagem — como o canvas faz.
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node não disponível para rodar o jsQR no teste")
+    card = signup(client)
+    code = card["customer"]["card_code"]
+    qr = client.get(f"/api/cards/{code}/qr").json()
+    assert qr["url"].endswith(f"/admin?cliente={code}")
+
+    import base64 as _base64
+
+    from PIL import Image
+    png = _base64.b64decode(qr["qr_image"].split(",", 1)[1])
+    image = Image.open(io.BytesIO(png)).convert("RGBA")
+    raw_path = tmp_path / "qr.rgba"
+    raw_path.write_bytes(image.tobytes())
+    from pathlib import Path
+    library = Path(__file__).resolve().parent.parent / "app" / "static" \
+        / "jsQR.js"
+    script = (
+        "const fs=require('fs');"
+        f"const jsQR=require({json.dumps(str(library))});"
+        f"const data=new Uint8ClampedArray(fs.readFileSync("
+        f"{json.dumps(str(raw_path))}));"
+        f"const found=jsQR(data,{image.width},{image.height});"
+        "console.log(found?found.data:'');")
+    result = subprocess.run([node, "-e", script], capture_output=True,
+                            text=True, timeout=60)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == qr["url"]

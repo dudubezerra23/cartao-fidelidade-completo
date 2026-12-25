@@ -2,7 +2,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Meu cartão fidelidade</title><link rel="stylesheet" href="/static/app.css"></head>
 <body><main class="narrow" style="margin-top:5vh">
-<div class="loyalty-card" id="card"><div id="storeName" style="font-weight:800;font-size:22px">Carregando…</div>
+<div class="loyalty-card" id="card"><img class="store-logo hidden" id="storeLogo" alt="Logomarca da loja"><div id="storeName" style="font-weight:800;font-size:22px">Carregando…</div>
 <div class="points" id="points"></div><div class="stamps" id="stamps"></div>
 <div id="progress" style="font-weight:700"></div>
 <div id="customer" style="opacity:.9"></div>
@@ -27,6 +27,7 @@
 const code=location.pathname.split("/").pop();let data=null;
 async function refresh(){try{data=await api("/api/cards/"+encodeURIComponent(code));
 $("#storeName").textContent=data.business.name;
+if(data.business.logo_url){const logo=$("#storeLogo");if(logo.dataset.src!==data.business.logo_url){logo.dataset.src=data.business.logo_url;logo.src=data.business.logo_url}logo.classList.remove("hidden")}
 $("#points").textContent=data.customer.points+"/"+data.business.goal_points+" pontos";
 $("#stamps").textContent=stamps(data.customer.points,data.business.goal_points);
 $("#progress").textContent=data.customer.progress;

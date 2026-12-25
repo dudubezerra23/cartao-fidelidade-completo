@@ -55,11 +55,23 @@ mostrando quantos pontos faltam para o prêmio.
     compra/resgate, o que for mais recente) tem cadastro e pontos
     excluídos automaticamente e precisa se cadastrar de novo, do
     zero. A regra é avisada em faixa visível na página de cadastro,
-    está nos termos (versão `2026-12-24-v2`) e a data limite aparece
+    está nos termos (versão `2026-12-24-v3`) e a data limite aparece
     no cartão do cliente e na lista de clientes do painel; cada
     compra renova o prazo. A limpeza roda na subida do servidor e
     depois no máximo a cada 6 horas, aproveitando as visitas — no
     Render gratuito, ao acordar ele limpa quem venceu.
+13. **Leitor de QR do cliente pela câmera** — no painel, **📷 Ler QR
+    do cliente** pede permissão de câmera (traseira de preferência)
+    e lê o QR Code do cartão em qualquer aparelho logado: usa o
+    `BarcodeDetector` onde ele existe (Chrome/Edge/Android) e, onde
+    não existe (Safari/iPhone, Firefox), decodifica no próprio
+    navegador com a biblioteca jsQR embutida no projeto
+    (`app/static/jsQR.js`, Apache-2.0, sem CDN). A imagem da câmera
+    é processada só no aparelho — não é gravada nem enviada ao
+    servidor — e a câmera desliga ao ler, ao fechar ou ao sair da
+    tela. Sem permissão ou sem câmera, o painel explica e o código
+    pode ser digitado. A cláusula da câmera está no aviso de
+    LGPD/termos (versão `2026-12-24-v3`).
 
 ## Papéis: ADM geral, ADM da loja e caixa
 
@@ -143,8 +155,15 @@ Apple continua precisando do certificado Apple Developer.
 
 No painel, **somente a conta ADM (dono)** vê e altera:
 
-- **🎨 Design do cartão da loja** — texto do logo, cor de fundo, cor
-  do texto, cor dos rótulos e símbolo dos carimbos, com prévia ao vivo.
+- **🎨 Design do cartão da loja** — logomarca da loja (imagem PNG,
+  JPG ou WEBP de até 1 MB; SVG é recusado por segurança), texto do
+  logo, cor de fundo, cor do texto, cor dos rótulos e símbolo dos
+  carimbos, com prévia ao vivo. A logomarca aparece no topo do painel
+  da loja, no lugar da estrela, e nas páginas do cliente daquela loja
+  (cadastro e cartão); remover volta para a estrela padrão. Ela fica
+  guardada no banco de dados (redimensionada pelo servidor), não em
+  arquivo do servidor, então sobrevive a deploys e reinícios. Cada
+  loja só vê e altera a própria logomarca.
 - **📍 Localização da loja** — latitude, longitude, raio de aviso em
   metros e o texto que aparece quando o cliente está perto. Tem botão
   "Usar minha localização atual" para preencher estando na loja.
@@ -191,7 +210,9 @@ pontos, registro/atualização do passe no protocolo da Apple, link do
 Google Wallet, botões da carteira, design/localização só do ADM,
 QR do cliente, edição com autorização, alerta a 2 pontos, LGPD,
 promoção do ADM geral sem trocar a senha, cadastro de loja nova com
-ADM próprio, isolamento entre lojas e desativação de loja.
+ADM próprio, isolamento entre lojas, desativação de loja, expiração
+por inatividade de 3 meses, logomarca editável por loja e leitura do
+QR do cliente pela câmera (decodificação com o jsQR embutido).
 
 ## Estrutura
 

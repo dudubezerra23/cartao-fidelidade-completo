@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import calendar
+import hashlib
 import io
 import re
 from datetime import datetime, timedelta, timezone
@@ -62,6 +63,13 @@ class ActiveIn(BaseModel):
     active: bool
 
 
+class LogoIn(BaseModel):
+    # Imagem em base64 (aceita também data URL "data:image/png;base64,...").
+    # Vai em JSON para não depender de upload multipart no navegador
+    # do celular; o servidor valida formato/tamanho e re-codifica.
+    image_base64: str
+
+
 class DeleteBusinessIn(BaseModel):
     # Confirmação forte: digitar o nome ou o endereço (slug) da loja.
     confirm: str
@@ -119,10 +127,100 @@ def _iso(value) -> str | None:
     return value.isoformat() if value else None
 
 
+# Logomarca da loja: PNG, JPG/JPEG ou WEBP de até 1 MB. SVG é
+# recusado de propósito: é um arquivo de texto que pode carregar
+# script dentro, e logo de loja não precisa disso — exporte em PNG.
+# O servidor confere o conteúdo de verdade (não só a extensão),
+# redimensiona para no máximo 512 px e re-codifica a imagem antes
+# de guardar no banco, então nenhum arquivo estranho é servido
+# do jeito que veio.
+LOGO_MAX_UPLOAD_BYTES = 1_048_576        # 1 MB no envio
+LOGO_MAX_STORED_BYTES = 512 * 1_024      # 512 KB guardado no banco
+LOGO_MAX_DIMENSION = 512                 # px, maior lado
+LOGO_FORMATS = {"PNG": "image/png", "JPEG": "image/jpeg",
+                "WEBP": "image/webp"}
+LOGO_FORMAT_ERROR = ("formato não aceito: envie a logomarca em PNG, "
+                     "JPG ou WEBP (SVG não é aceito por segurança; "
+                     "exporte a logo em PNG)")
+
+
+def process_logo_image(raw_base64: str) -> tuple[bytes, str]:
+    """Valida e normaliza a logomarca enviada. Retorna (bytes, tipo).
+
+    Levanta HTTPException 422 com mensagem clara em pt-BR para
+    arquivo grande demais, formato não aceito ou imagem inválida.
+    """
+    text = (raw_base64 or "").strip()
+    if text.startswith("data:"):
+        text = text.split(",", 1)[-1]
+    try:
+        raw = base64.b64decode(text, validate=True)
+    except Exception:
+        raise HTTPException(422, "não consegui ler a imagem enviada; "
+                                 "tente escolher o arquivo de novo")
+    if not raw:
+        raise HTTPException(422, "nenhuma imagem foi enviada")
+    if len(raw) > LOGO_MAX_UPLOAD_BYTES:
+        raise HTTPException(
+            422, "a imagem é grande demais: envie uma logomarca de "
+                 "até 1 MB (PNG, JPG ou WEBP)")
+    from PIL import Image, UnidentifiedImageError
+    try:
+        with Image.open(io.BytesIO(raw)) as probe:
+            image_format = probe.format
+            probe.verify()
+        if image_format not in LOGO_FORMATS:
+            raise HTTPException(422, LOGO_FORMAT_ERROR)
+        with Image.open(io.BytesIO(raw)) as opened:
+            image = opened.copy()
+    except HTTPException:
+        raise
+    except (UnidentifiedImageError, OSError, ValueError):
+        raise HTTPException(422, LOGO_FORMAT_ERROR)
+    image.thumbnail((LOGO_MAX_DIMENSION, LOGO_MAX_DIMENSION))
+    has_alpha = image.mode in ("RGBA", "LA") or (
+        image.mode == "P" and "transparency" in image.info)
+    # Re-codifica do zero: o que fica guardado é só pixel, sem
+    # metadado nem conteúdo escondido do arquivo original.
+    for scale in (1.0, 0.75, 0.5, 0.35):
+        candidate = image
+        if scale < 1.0:
+            candidate = image.resize(
+                (max(1, round(image.width * scale)),
+                 max(1, round(image.height * scale))))
+        buffer = io.BytesIO()
+        if has_alpha:
+            candidate.convert("RGBA").save(buffer, format="PNG",
+                                           optimize=True)
+            content_type = "image/png"
+        else:
+            candidate.convert("RGB").save(buffer, format="JPEG",
+                                          quality=88, optimize=True)
+            content_type = "image/jpeg"
+        data = buffer.getvalue()
+        if len(data) <= LOGO_MAX_STORED_BYTES:
+            return data, content_type
+    raise HTTPException(
+        422, "não consegui reduzir a imagem o suficiente; envie uma "
+             "logomarca menor ou mais simples (PNG, JPG ou WEBP)")
+
+
+def logo_url(business: Business) -> str | None:
+    """Endereço público da logomarca da loja (ou None = estrela).
+
+    O ?v= muda a cada troca, então o navegador busca a logo nova
+    sem precisar limpar cache."""
+    if not business.logo_image:
+        return None
+    version = int(business.logo_updated_at.timestamp()) \
+        if business.logo_updated_at else 0
+    return f"/api/public/businesses/{business.slug}/logo?v={version}"
+
+
 # Versão do aviso de privacidade/termos mostrada no cadastro. Se o
 # texto mudar, troque a versão: o aceite de cada cliente guarda qual
 # versão ele aceitou e quando.
-TERMS_VERSION = "2026-12-24-v2"
+TERMS_VERSION = "2026-12-24-v3"
 
 
 def terms_text(business_name: str) -> str:
@@ -154,7 +252,15 @@ def terms_text(business_name: str) -> str:
         "que for mais recente), seu cadastro e seus pontos são excluídos "
         "automaticamente. Para voltar a participar, é só se cadastrar de "
         "novo e começar a juntar pontos do zero. A data limite aparece no "
-        "seu cartão e é renovada a cada compra.\n\n"
+        "seu cartão e é renovada a cada compra.\n"
+        "8. Câmera para ler o QR Code: no painel da loja, a equipe "
+        "pode usar a câmera do aparelho (celular ou computador) só "
+        "para ler o QR Code do seu cartão e lançar seus pontos. A "
+        "imagem da câmera é processada no próprio aparelho, não é "
+        "gravada, não é enviada para o servidor e a câmera é "
+        "desligada assim que o código é lido ou a tela é fechada. "
+        "Se preferir, a loja pode digitar o código do cartão em vez "
+        "de usar a câmera.\n\n"
         "Ao marcar a caixa de aceite e criar o cartão, você confirma que "
         "leu este aviso e concorda com o uso dos seus dados como descrito "
         "acima.")
@@ -254,7 +360,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         with engine.begin() as _conn:
             for _name, _type in [("logo_text", "VARCHAR(60)"),
                                  ("strip_symbol", "VARCHAR(10) DEFAULT '★'"),
-                                 ("max_distance_m", "INTEGER DEFAULT 200")]:
+                                 ("max_distance_m", "INTEGER DEFAULT 200"),
+                                 # Logomarca no banco (aditiva): lojas
+                                 # existentes começam sem logo, com a
+                                 # estrela padrão, sem perder nada.
+                                 ("logo_image", "TEXT"),
+                                 ("logo_content_type", "VARCHAR(40)"),
+                                 ("logo_updated_at", "TIMESTAMP")]:
                 if _name not in _existing:
                     _conn.execute(_text(
                         f"ALTER TABLE businesses ADD COLUMN {_name} {_type}"))
@@ -466,6 +578,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "business": {"name": business.name, "slug": business.slug,
                          "reward_label": business.reward_label,
                          "goal_points": business.goal_points,
+                         "logo_url": logo_url(business),
                          "background_color": business.background_color,
                          "foreground_color": business.foreground_color},
             "customer": {"name": customer.name,
@@ -661,6 +774,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "foreground_color": b.foreground_color,
                 "label_color": b.label_color,
                 "logo_text": b.logo_text, "strip_symbol": b.strip_symbol,
+                # Só o endereço da imagem, nunca a imagem em si aqui:
+                # o painel busca a logo pela rota própria da loja.
+                "has_logo": bool(b.logo_image), "logo_url": logo_url(b),
                 "max_distance_m": b.max_distance_m, "active": b.active}
 
     @app.get("/api/businesses")
@@ -848,6 +964,70 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         db.commit()
         return {"id": business.id, "slug": business.slug, "name": business.name}
 
+    # ---------- logomarca da loja (no lugar da estrela) ----------
+    @app.put("/api/businesses/{business_id}/logo")
+    def set_business_logo(business_id: int, data: LogoIn,
+                          db: Session = Depends(get_db),
+                          admin: User = Depends(require_admin)):
+        """Envia/troca a logomarca da PRÓPRIA loja. Só o ADM da loja
+        (ou o ADM geral na loja vinculada a ele): caixa leva 403 e
+        ninguém mexe na logo de outra loja. A imagem fica no banco,
+        redimensionada, para sobreviver aos deploys do Render."""
+        business = db.get(Business, business_id)
+        if business is None:
+            raise HTTPException(404, "loja não encontrada")
+        ensure_business_access(admin, business.id)
+        image_bytes, content_type = process_logo_image(data.image_base64)
+        business.logo_image = base64.b64encode(image_bytes).decode()
+        business.logo_content_type = content_type
+        business.logo_updated_at = datetime.now(timezone.utc)
+        audit(db, admin.username, "trocar_logomarca", business.name)
+        db.commit()
+        return {"ok": True, "has_logo": True,
+                "logo_url": logo_url(business)}
+
+    @app.delete("/api/businesses/{business_id}/logo")
+    def remove_business_logo(business_id: int,
+                             db: Session = Depends(get_db),
+                             admin: User = Depends(require_admin)):
+        """Remove a logomarca: as telas voltam para a estrela padrão."""
+        business = db.get(Business, business_id)
+        if business is None:
+            raise HTTPException(404, "loja não encontrada")
+        ensure_business_access(admin, business.id)
+        business.logo_image = None
+        business.logo_content_type = None
+        business.logo_updated_at = datetime.now(timezone.utc)
+        audit(db, admin.username, "remover_logomarca", business.name)
+        db.commit()
+        return {"ok": True, "has_logo": False, "logo_url": None}
+
+    @app.get("/api/public/businesses/{slug}/logo")
+    def public_business_logo(slug: str, request: Request,
+                             db: Session = Depends(get_db)):
+        """Serve a logomarca da loja para o painel e para as páginas
+        do cliente dela. É a marca pública da loja, sem dado pessoal.
+        Loja sem logo (ou desativada) responde 404 e as telas mostram
+        a estrela padrão."""
+        business = business_or_404(db, slug)
+        if not business.logo_image:
+            raise HTTPException(404, "esta loja ainda não tem logomarca")
+        try:
+            image_bytes = base64.b64decode(business.logo_image)
+        except Exception:
+            raise HTTPException(404, "esta loja ainda não tem logomarca")
+        etag = '"' + hashlib.sha256(image_bytes).hexdigest()[:32] + '"'
+        if request.headers.get("if-none-match") == etag:
+            return Response(status_code=304, headers={"ETag": etag})
+        return Response(
+            image_bytes,
+            media_type=business.logo_content_type or "image/png",
+            headers={"ETag": etag,
+                     # O ?v= do endereço muda a cada troca, então pode
+                     # guardar em cache sem mostrar logo velha.
+                     "Cache-Control": "public, max-age=86400",
+                     "X-Content-Type-Options": "nosniff"})
+
     @app.get("/api/businesses/{slug}/register-qr")
     def register_qr(slug: str, request: Request,
                     db: Session = Depends(get_db),
@@ -870,6 +1050,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "reward_label": business.reward_label,
                 "goal_points": business.goal_points,
                 "welcome_points": business.welcome_points,
+                "logo_url": logo_url(business),
                 "background_color": business.background_color,
                 "foreground_color": business.foreground_color,
                 "inactivity_months": INACTIVITY_MONTHS,

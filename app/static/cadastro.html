@@ -2,7 +2,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Meu cartão fidelidade</title><link rel="stylesheet" href="/static/app.css"></head>
 <body><main class="narrow" style="margin-top:5vh">
-<div class="loyalty-card" id="preview"><div id="storeName" style="font-weight:800;font-size:22px">Carregando…</div>
+<div class="loyalty-card" id="preview"><img class="store-logo hidden" id="storeLogo" alt="Logomarca da loja"><div id="storeName" style="font-weight:800;font-size:22px">Carregando…</div>
 <div class="sub" style="color:#d1fae5" id="storeInfo"></div>
 <div class="stamps" id="previewStamps"></div></div>
 <section class="card"><h2>⭐ Pegar meu cartão</h2>
@@ -23,6 +23,7 @@
 const slug=location.pathname.split("/").pop();let biz=null;
 (async()=>{try{biz=await api("/api/public/businesses/"+encodeURIComponent(slug));
 $("#storeName").textContent=biz.name;
+if(biz.logo_url){const logo=$("#storeLogo");logo.src=biz.logo_url;logo.classList.remove("hidden")}
 $("#storeInfo").textContent=`Junte ${biz.goal_points} pontos e ganhe ${biz.reward_label}. Você já começa com ${biz.welcome_points} ponto(s)!`;
 $("#previewStamps").textContent=stamps(biz.welcome_points,biz.goal_points);
 $("#preview").style.background=`linear-gradient(150deg, ${biz.background_color}, ${biz.background_color}dd)`;
