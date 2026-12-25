@@ -155,15 +155,21 @@ Apple continua precisando do certificado Apple Developer.
 
 No painel, **somente a conta ADM (dono)** vê e altera:
 
-- **🎨 Design do cartão da loja** — logomarca da loja (imagem PNG,
-  JPG ou WEBP de até 1 MB; SVG é recusado por segurança), texto do
-  logo, cor de fundo, cor do texto, cor dos rótulos e símbolo dos
-  carimbos, com prévia ao vivo. A logomarca aparece no topo do painel
-  da loja, no lugar da estrela, e nas páginas do cliente daquela loja
-  (cadastro e cartão); remover volta para a estrela padrão. Ela fica
-  guardada no banco de dados (redimensionada pelo servidor), não em
-  arquivo do servidor, então sobrevive a deploys e reinícios. Cada
-  loja só vê e altera a própria logomarca.
+- **🖼 Logomarca da loja** — cartão próprio no começo do painel e
+  botão "🖼 Logomarca" no topo (a estrela também é clicável). O ADM
+  da loja troca a marca da própria loja; o ADM geral troca a de
+  qualquer loja que gerencia, pelo botão 🖼 Logomarca na lista dele;
+  o caixa não altera. Aceita PNG, JPG, WEBP e foto da galeria do
+  celular (reduzida no navegador e conferida/redimensionada pelo
+  servidor); SVG é recusado por segurança. A logomarca aparece no
+  topo do painel da loja, no lugar da estrela, e nas páginas do
+  cliente daquela loja (cadastro e cartão); remover volta para a
+  estrela padrão. Fica guardada no banco de dados, não em arquivo do
+  servidor, então sobrevive a deploys e reinícios. As páginas do
+  painel são servidas sem cache, para atualização aparecer no celular
+  sem precisar limpar o cache do navegador.
+- **🎨 Design do cartão da loja** — texto do logo, cor de fundo, cor
+  do texto, cor dos rótulos e símbolo dos carimbos, com prévia ao vivo.
 - **📍 Localização da loja** — latitude, longitude, raio de aviso em
   metros e o texto que aparece quando o cliente está perto. Tem botão
   "Usar minha localização atual" para preencher estando na loja.

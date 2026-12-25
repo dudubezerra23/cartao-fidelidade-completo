@@ -1,0 +1,699 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cartão Fidelidade — Painel da Loja</title>
+<link rel="stylesheet" href="/static/app.css?v=2026-12-25-logo">
+</head>
+<body>
+<div class="shell">
+<header class="topbar">
+  <div class="brand"><button type="button" class="logo" id="brandLogo" title="Trocar a logomarca da loja" aria-label="Trocar a logomarca da loja">⭐</button>
+    <div><h1>Painel da Loja</h1><p class="sub" id="who">Carregando…</p></div></div>
+  <div class="btn-row">
+    <button id="logoTopBtn" class="hidden">🖼 Logomarca</button>
+    <button id="refreshBtn">↻ Atualizar</button>
+    <button onclick="logout()">Sair</button>
+  </div>
+</header>
+
+<section class="card hidden" id="noStoreCard">
+  <h2>🏪 Você é o ADM geral</h2>
+  <p class="sub">Você não tem uma loja vinculada ao seu login, então não há painel operacional para mostrar — clientes, alertas e pontos são de cada loja e só aparecem no login dela. Gerencie as lojas na seção <strong>ADM geral — suas lojas</strong> abaixo.</p>
+</section>
+<div class="grid" id="kpiGrid">
+  <div class="card kpi"><div class="num" id="stCustomers">–</div><div class="label">clientes com cartão</div></div>
+  <div class="card kpi"><div class="num" id="stPurchases">–</div><div class="label">compras pontuadas</div></div>
+  <div class="card kpi"><div class="num" id="stIssued">–</div><div class="label">pontos emitidos</div></div>
+  <div class="card kpi"><div class="num" id="stRedeemed">–</div><div class="label">prêmios resgatados</div></div>
+</div>
+<p class="msg" id="msg"></p>
+
+<section class="card hidden" id="alertsCard">
+  <h2>🔔 Alertas <small>(só você, ADM)</small></h2>
+  <p class="sub">Clientes a exatamente 2 pontos de resgatar o prêmio.</p>
+  <div id="alertsList"><p class="sub">Nenhum alerta no momento.</p></div>
+</section>
+
+<section class="card hidden" id="superCard">
+  <h2>🏪 ADM geral — suas lojas <small>(só você, dono do sistema)</small></h2>
+  <p class="sub">Cada loja é separada: nome, prêmio, regras, design, clientes e pontos próprios. Cadastre uma loja nova e entregue os links para o cliente.</p>
+  <div class="table-wrap" style="margin:12px 0"><table>
+    <thead><tr><th>Loja</th><th>Endereço de cadastro</th><th>Prêmio</th><th>Meta</th><th>Clientes</th><th>Situação</th><th>Ações</th></tr></thead>
+    <tbody id="superBusinesses"></tbody>
+  </table></div>
+  <h2 style="margin-top:18px">➕ Cadastrar loja nova</h2>
+  <form id="superBusinessForm" style="margin-top:12px">
+    <label class="grow">Nome da loja<input name="name" required placeholder="Ex.: Pizzaria do Zé"></label>
+    <label class="grow">Endereço (slug)<input name="slug" placeholder="pizzaria-do-ze"></label>
+    <label class="grow">Prêmio<input name="reward_label" required placeholder="uma pizza grátis"></label>
+    <label>Meta de pontos<input name="goal_points" type="number" min="1" value="10" required></label>
+    <label>Pontos por compra<input name="points_per_purchase" type="number" min="1" value="1" required></label>
+    <label>Pontos de boas-vindas<input name="welcome_points" type="number" min="0" value="1" required></label>
+    <label class="grow">Usuário do ADM da loja<input name="admin_username" required minlength="3" autocomplete="off" placeholder="Ex.: pizzariaze"></label>
+    <label class="grow">Senha do ADM da loja<input name="admin_password" type="password" required minlength="8" autocomplete="new-password" placeholder="Mínimo 8 caracteres"></label>
+    <button class="primary">Criar loja</button>
+  </form>
+  <p class="sub">A senha é só para entregar ao dono da loja: ela fica guardada com segurança e não aparece de novo em nenhuma tela.</p>
+  <div id="superCreated"></div>
+</section>
+
+<section class="card hidden" id="logoCard">
+  <h2>🖼 Logomarca da loja <small>(no lugar da estrela ⭐)</small></h2>
+  <p class="sub" id="logoForWho">Aparece no topo deste painel, no lugar da estrela, e nas páginas do cliente da loja. Sem logomarca, fica a estrela padrão.</p>
+  <div class="btn-row" style="margin-top:12px;align-items:center">
+    <img class="logo-preview hidden" id="logoPreview" alt="Prévia da logomarca da loja">
+    <span id="logoStarPreview" style="font-size:44px" title="Estrela padrão">⭐</span>
+    <label class="grow">1) Escolher a imagem da logomarca
+      <input type="file" id="logoFile" accept="image/*"></label>
+  </div>
+  <p class="sub">Pode ser foto ou imagem da galeria do celular (PNG, JPG, WEBP ou foto do iPhone): ela é ajustada automaticamente. SVG não é aceito por segurança; exporte a logo em PNG.</p>
+  <div class="btn-row" style="margin-top:10px">
+    <button class="primary" id="logoSaveBtn">2) Salvar logomarca</button>
+    <button class="hidden" id="logoRemoveBtn">Remover logomarca</button>
+  </div>
+  <p class="msg" id="logoMsg"></p>
+</section>
+
+<div class="grid-2" id="opsGrid">
+  <section class="card">
+    <h2>➕ Lançar pontos da compra</h2>
+    <p class="sub">Leia o QR do cartão do cliente ou digite o código. Os pontos atualizam sozinhos na Carteira dele.</p>
+    <video id="cam" class="hidden" playsinline muted></video>
+    <canvas id="camCanvas" class="hidden"></canvas>
+    <div class="btn-row" style="margin:10px 0">
+      <button id="startCamBtn">📷 Ler QR do cliente</button>
+      <button id="stopCamBtn" class="hidden">Fechar câmera</button>
+    </div>
+    <p class="sub">Ao tocar, o aparelho pede permissão para usar a câmera. A imagem é usada só aqui, para ler o QR Code do cartão: não é gravada nem enviada para o servidor. Se preferir, digite o código do cartão abaixo.</p>
+    <form id="pointsForm">
+      <label class="grow">Código do cartão
+        <input name="card_code" required placeholder="FID-XXXXXXXXXX" style="text-transform:uppercase"></label>
+      <label>Pontos (vazio = padrão)
+        <input name="points" type="number" min="1" placeholder="1"></label>
+      <button class="primary">Lançar pontos</button>
+    </form>
+    <div id="pointsResult"></div>
+    <hr style="border:none;border-top:1px solid var(--line);margin:20px 0">
+    <h2>🎁 Resgatar prêmio</h2>
+    <form id="redeemForm" style="margin-top:10px">
+      <label class="grow">Código do cartão
+        <input name="card_code" required placeholder="FID-XXXXXXXXXX" style="text-transform:uppercase"></label>
+      <button>Resgatar</button>
+    </form>
+  </section>
+
+  <section class="card center">
+    <h2>🧾 QR Code do caixa</h2>
+    <p class="sub">Imprima e deixe no caixa: o cliente lê, se cadastra e salva o cartão na Carteira.</p>
+    <img class="qr-img" id="registerQr" alt="QR Code de cadastro da loja">
+    <p class="sub" id="registerUrl"></p>
+    <div class="btn-row" style="justify-content:center">
+      <button id="printQrBtn">🖨 Imprimir QR do caixa</button>
+      <button id="copyUrlBtn">📋 Copiar link</button>
+    </div>
+    <p><small id="walletStatus"></small></p>
+  </section>
+</div>
+
+<section class="card" id="customersCard">
+  <div class="btn-row" style="justify-content:space-between">
+    <div><h2>👥 Clientes</h2><p class="sub">Quem tem cartão, quantos pontos e quem já pode resgatar.</p></div>
+    <input id="search" type="search" placeholder="🔎 Buscar nome, telefone ou código" style="max-width:340px">
+  </div>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Cliente</th><th>Telefone</th><th>Código</th><th>Pontos</th><th>Situação</th><th>Validade</th><th>Ações</th></tr></thead>
+    <tbody id="customers"></tbody>
+  </table></div>
+</section>
+
+<section class="card hidden" id="settingsCard">
+  <h2>⚙️ Regras da fidelidade <small>(só você, ADM)</small></h2>
+  <form id="businessForm" style="margin-top:12px">
+    <label class="grow">Nome da loja<input name="name" required></label>
+    <label class="grow">Prêmio<input name="reward_label" required placeholder="um açaí grátis"></label>
+    <label>Meta de pontos<input name="goal_points" type="number" min="1" required></label>
+    <label>Pontos por compra<input name="points_per_purchase" type="number" min="1" required></label>
+    <label>Pontos de boas-vindas<input name="welcome_points" type="number" min="0" required></label>
+    <button class="primary">Salvar regras</button>
+  </form>
+</section>
+
+<section class="card hidden" id="designCard">
+  <h2>🎨 Design do cartão da loja <small>(editável somente para você, ADM)</small></h2>
+  <p class="sub">Organize quando quiser: cores, texto do logo e símbolo dos carimbos. A logomarca fica no cartão 🖼 Logomarca da loja, no começo do painel. Vale para os próximos cartões gerados e atualizados na Carteira.</p>
+  <div class="loyalty-card" id="designPreview" style="margin:14px 0">
+    <img class="store-logo hidden" id="previewLogoImg" alt="Logomarca da loja">
+    <div id="previewLogo" style="font-weight:800;font-size:22px">Sua Loja</div>
+    <div class="points" style="font-size:34px">8/10 pontos</div>
+    <div class="stamps" id="previewStamps">★★★★★★★★☆☆</div>
+    <div id="previewProgress" style="font-weight:700">Faltam 2 para o prêmio</div>
+  </div>
+  <form id="designForm">
+    <label class="grow">Texto do logo no cartão<input name="logo_text" placeholder="Ex.: Açaí do Cais"></label>
+    <label>Cor de fundo<input name="background_color" type="color"></label>
+    <label>Cor do texto<input name="foreground_color" type="color"></label>
+    <label>Cor dos rótulos<input name="label_color" type="color"></label>
+    <label>Símbolo do carimbo<input name="strip_symbol" maxlength="2" placeholder="★"></label>
+    <button class="primary">Salvar design</button>
+  </form>
+</section>
+
+<section class="card hidden" id="locationCard">
+  <h2>📍 Localização da loja <small>(editável somente para você, ADM)</small></h2>
+  <p class="sub">É esta localização que faz o cartão aparecer na tela do cliente quando ele estiver perto da loja. Organize quando quiser — pode deixar em branco por enquanto.</p>
+  <form id="locationForm" style="margin-top:12px">
+    <label>Latitude<input name="latitude" type="number" step="any" placeholder="-12.9777"></label>
+    <label>Longitude<input name="longitude" type="number" step="any" placeholder="-38.5016"></label>
+    <label>Raio de aviso (metros)<input name="max_distance_m" type="number" min="10" max="5000"></label>
+    <label class="grow">Texto ao passar perto<input name="relevant_text" placeholder="Você tem pontos aqui!"></label>
+    <button class="primary">Salvar localização</button>
+  </form>
+  <div class="btn-row" style="margin-top:12px">
+    <button id="geoBtn">📍 Usar minha localização atual</button>
+    <small>Use estando na loja, para o cartão aparecer na hora certa.</small>
+  </div>
+</section>
+<section class="card" id="passwordCard">
+  <h2>🔑 Trocar minha senha</h2>
+  <p class="sub">Troque a senha inicial que você recebeu por uma só sua. Ao trocar, as outras sessões abertas com a senha antiga param de valer.</p>
+  <form id="passwordForm" style="margin-top:12px">
+    <label class="grow">Senha atual<input name="current_password" type="password" required autocomplete="current-password"></label>
+    <label class="grow">Nova senha<input name="new_password" type="password" required minlength="8" autocomplete="new-password" placeholder="Mínimo 8 caracteres"></label>
+    <label class="grow">Confirmar nova senha<input name="confirm_password" type="password" required minlength="8" autocomplete="new-password"></label>
+    <button class="primary">Trocar senha</button>
+  </form>
+</section>
+<p class="footer-note">🔒 Nome e telefone dos clientes ficam criptografados no banco.</p>
+</div>
+
+<script src="/static/app.js?v=2026-12-25-logo"></script>
+<script src="/static/jsQR.js?v=2026-12-25-logo"></script>
+<script>
+let me=null,business=null,customers=[];
+function showMsg(t,ok=true){$("#msg").textContent=t;$("#msg").className="msg "+(ok?"ok":"bad");if(ok)toast(t)}
+function renderCustomers(q=""){
+  const rows=customers.filter(c=>!q||`${c.name} ${c.phone} ${c.card_code}`.toLowerCase().includes(q));
+  $("#customers").innerHTML=rows.map(c=>`<tr>
+    <td>${esc(c.name)}</td><td>${esc(c.phone)}</td><td><strong>${esc(c.card_code)}</strong></td>
+    <td>${c.points}/${c.goal_points??"—"}</td>
+    <td>${c.goal_points&&c.points>=c.goal_points?'<span class="ok">🎁 Prêmio liberado</span>':"Acumulando"}</td>
+    <td>${c.expires_at?new Date(c.expires_at).toLocaleDateString("pt-BR"):"—"}</td>
+    <td><div class="btn-row">
+      <button data-action="add" data-code="${esc(c.card_code)}">+1 ponto</button>
+      <button data-action="redeem" data-code="${esc(c.card_code)}">Resgatar</button>
+      ${me&&(me.role==="admin"||me.role==="superadmin")?`<button data-action="edit" data-code="${esc(c.card_code)}">✏️ Editar dados</button>`:""}
+      ${c.pending_edit_request?'<span class="ok">⏳ aguardando autorização do cliente</span>':""}
+    </div></td></tr>`).join("")||'<tr><td colspan="7" class="center">Nenhum cliente ainda. Mostre o QR do caixa!</td></tr>';
+}
+async function refresh(){
+  try{
+    const [summary,businesses,list,health]=await Promise.all([
+      api("/api/reports/summary"),api("/api/businesses"),
+      api("/api/customers"),api("/health")]);
+    $("#stCustomers").textContent=summary.customers;
+    $("#stPurchases").textContent=summary.purchases;
+    $("#stIssued").textContent=summary.points_issued;
+    $("#stRedeemed").textContent=summary.rewards_redeemed;
+    business=businesses.find(b=>b.id===me.business_id)||null;
+    customers=list;renderCustomers($("#search").value.trim().toLowerCase());
+    if(business){
+      const qr=await api(`/api/businesses/${business.slug}/register-qr`);
+      $("#registerQr").src=qr.qr_image;$("#registerUrl").textContent=qr.url;
+      const fill=(formId,keys)=>{const f=$(formId);for(const k of keys)if(f[k])f[k].value=business[k]??""};
+      fill("#businessForm",["name","reward_label","goal_points","points_per_purchase","welcome_points"]);
+      fill("#designForm",["logo_text","background_color","foreground_color","label_color","strip_symbol"]);
+      fill("#locationForm",["latitude","longitude","max_distance_m","relevant_text"]);
+      updateDesignPreview();renderLogo();
+    }
+    if(!business)renderLogo();
+    if(me.role==="superadmin")await renderSuperBusinesses();
+    if((me.role==="admin"||me.role==="superadmin")&&business){
+      const alerts=await api("/api/alerts");
+      $("#alertsList").innerHTML=alerts.map(a=>`<div class="alert-item">
+        <span>⭐ <strong>${esc(a.name)}</strong> · ${esc(a.phone)} está a
+        <strong>${a.missing_points} pontos</strong> do prêmio
+        (${a.points}/${a.goal_points}).</span>
+        <button data-alert-dismiss="${a.id}">Marcar como visto</button></div>`).join("")
+        ||'<p class="sub">Nenhum alerta no momento.</p>';
+    }
+    $("#walletStatus").textContent=
+      `Carteira da Apple: ${health.apple_wallet_ready?"✅ ativa":"⏳ aguardando certificado"} · `+
+      `Google Wallet: ${health.google_wallet_ready?"✅ ativa":"⏳ aguardando emissor"}`;
+  }catch(e){showMsg(e.message,false)}
+}
+function slugify(text){
+  return text.normalize("NFD").replace(/[\u0300-\u036f]/g,"")
+    .toLowerCase().replace(/[^a-z0-9]+/g,"-").replace(/^-+|-+$/g,"").slice(0,60);
+}
+async function renderSuperBusinesses(){
+  const rows=await api("/api/super/businesses");
+  $("#superBusinesses").innerHTML=rows.map(b=>`<tr>
+    <td><strong>${esc(b.name)}</strong></td>
+    <td><a href="${esc(b.signup_url)}" target="_blank" rel="noopener">/loja/${esc(b.slug)}</a></td>
+    <td>${esc(b.reward_label)}</td><td>${b.goal_points}</td>
+    <td>${b.customers}</td>
+    <td>${b.active?'<span class="ok">Ativa</span>':'<span class="bad">Desativada</span>'}</td>
+    <td><div class="btn-row">
+      <button data-super-logo="${b.id}" data-name="${esc(b.name)}" data-logo="${esc(b.logo_url||"")}">🖼 Logomarca</button>
+      <button data-super-toggle="${b.id}" data-active="${b.active?"0":"1"}">${b.active?"Desativar":"Reativar"}</button>
+      <button data-super-delete="${b.id}" data-name="${esc(b.name)}" data-slug="${esc(b.slug)}">🗑 Excluir</button>
+    </div></td></tr>`).join("")
+    ||'<tr><td colspan="7" class="center">Nenhuma loja ainda.</td></tr>';
+}
+$("#superBusinessForm").addEventListener("input",ev=>{
+  const f=ev.target.form;
+  if(ev.target.name==="name"&&!f.slug.dataset.touched)
+    f.slug.value=slugify(ev.target.value);
+  if(ev.target.name==="slug")f.slug.dataset.touched="1";
+});
+$("#superBusinessForm").addEventListener("submit",async ev=>{
+  ev.preventDefault();
+  const body=Object.fromEntries(new FormData(ev.target));
+  for(const k of ["goal_points","points_per_purchase","welcome_points"])
+    body[k]=Number(body[k]);
+  body.slug=slugify(body.slug||body.name);
+  try{
+    const created=await api("/api/super/businesses",
+      {method:"POST",body:JSON.stringify(body)});
+    ev.target.reset();delete ev.target.slug.dataset.touched;
+    $("#superCreated").innerHTML=`<div class="alert-item"><span>
+      ✅ Loja <strong>${esc(created.name)}</strong> criada!
+      Entregue para o dono da loja:<br>
+      Cadastro de clientes: <a href="${esc(created.signup_url)}" target="_blank" rel="noopener">${esc(created.signup_url)}</a><br>
+      Painel da loja: <a href="${esc(created.admin_url)}" target="_blank" rel="noopener">${esc(created.admin_url)}</a>
+      (usuário <strong>${esc(created.admin_username)}</strong> e a senha que você acabou de definir)</span></div>`;
+    showMsg("Loja criada. 🏪 Entregue os links para o cliente.");
+    refresh();
+  }catch(e){showMsg(e.message,false)}
+});
+document.addEventListener("click",async ev=>{
+  const logoBtn=ev.target.closest("[data-super-logo]");
+  if(logoBtn){
+    logoTarget={id:Number(logoBtn.dataset.superLogo),
+      name:logoBtn.dataset.name,logo_url:logoBtn.dataset.logo||null};
+    pendingLogo=null;$("#logoFile").value="";
+    renderLogo();goToLogoEditor();
+    logoSay(`Trocando a logomarca da loja ${logoTarget.name}: `+
+      `escolha a imagem e toque em Salvar logomarca.`,true);
+    return;
+  }
+  const del=ev.target.closest("[data-super-delete]");
+  if(del){
+    const typed=prompt(
+      `⚠️ EXCLUIR a loja "${del.dataset.name}" para sempre?\n\n`+
+      `Isso apaga os clientes, os pontos, os usuários e todo o `+
+      `histórico desta loja. NÃO tem volta.\n\n`+
+      `Se é só uma pausa (ex.: mensalidade atrasada), cancele aqui `+
+      `e use o botão Desativar, que não apaga nada.\n\n`+
+      `Para confirmar a exclusão, digite o nome da loja ou o `+
+      `endereço dela (${del.dataset.slug}):`);
+    if(typed===null)return;
+    try{
+      const r=await api(`/api/super/businesses/${del.dataset.superDelete}`,
+        {method:"DELETE",body:JSON.stringify({confirm:typed})});
+      showMsg(`Loja "${r.deleted.name}" excluída para sempre. 🗑`);
+      refresh();
+    }catch(e){showMsg(e.message,false)}
+    return;
+  }
+  const toggle=ev.target.closest("[data-super-toggle]");
+  if(!toggle)return;
+  const active=toggle.dataset.active==="1";
+  if(!active&&!confirm("Desativar esta loja? O cadastro de clientes novos e o login da equipe dela param até você reativar. Nada é apagado."))return;
+  try{
+    await api(`/api/super/businesses/${toggle.dataset.superToggle}/active`,
+      {method:"PATCH",body:JSON.stringify({active})});
+    showMsg(active?"Loja reativada. ✅":"Loja desativada. ⏸");
+    refresh();
+  }catch(e){showMsg(e.message,false)}
+});
+async function launch(code,points){
+  const d=await api("/api/points/add",{method:"POST",body:JSON.stringify({card_code:code,points:points||null})});
+  $("#pointsResult").innerHTML=`<p class="ok">✅ ${esc(d.name)} agora tem ${d.points}/${d.goal_points} pontos. ${esc(d.progress)}</p>`;
+  showMsg("Pontos lançados e cartão atualizado. ⭐");refresh();
+}
+async function redeem(code){
+  if(!confirm("Confirmar o resgate do prêmio deste cliente?"))return;
+  const d=await api("/api/points/redeem",{method:"POST",body:JSON.stringify({card_code:code})});
+  showMsg(`🎁 Prêmio resgatado! ${d.name} ficou com ${d.points} pontos.`);refresh();
+}
+document.addEventListener("click",async ev=>{
+  const dismiss=ev.target.closest("[data-alert-dismiss]");
+  if(dismiss){try{await api("/api/alerts/"+dismiss.dataset.alertDismiss+"/dismiss",{method:"POST"});
+    showMsg("Alerta marcado como visto. 🔔");refresh()}catch(e){showMsg(e.message,false)}return}
+  const btn=ev.target.closest("[data-action]");if(!btn)return;
+  try{if(btn.dataset.action==="add")await launch(btn.dataset.code,1);
+      if(btn.dataset.action==="redeem")await redeem(btn.dataset.code);
+      if(btn.dataset.action==="edit")await proposeEdit(btn.dataset.code);}
+  catch(e){showMsg(e.message,false)}
+});
+async function proposeEdit(code){
+  const c=customers.find(x=>x.card_code===code);if(!c)return;
+  const name=prompt("Nome do cliente (o cliente precisa autorizar no site dele):",c.name);
+  if(name===null)return;
+  const phone=prompt("Telefone/WhatsApp do cliente:",c.phone);
+  if(phone===null)return;
+  await api("/api/customers/"+encodeURIComponent(code)+"/edit-request",
+    {method:"POST",body:JSON.stringify({name:name,phone:phone})});
+  showMsg("Pedido enviado. ✏️ Só muda quando o cliente aprovar na página do cartão dele.");
+  refresh();
+}
+$("#pointsForm").addEventListener("submit",async ev=>{ev.preventDefault();
+  const fd=new FormData(ev.target);
+  try{await launch(fd.get("card_code"),fd.get("points")?Number(fd.get("points")):null);ev.target.reset()}
+  catch(e){showMsg(e.message,false)}});
+$("#redeemForm").addEventListener("submit",async ev=>{ev.preventDefault();
+  try{await redeem(new FormData(ev.target).get("card_code"));ev.target.reset()}
+  catch(e){showMsg(e.message,false)}});
+let stream=null,scanning=false;
+function cameraErrorMessage(e){
+  if(!window.isSecureContext)
+    return "A câmera só abre em endereço seguro (https). Abra o painel pelo endereço oficial da loja ou digite o código do cartão.";
+  if(e&&(e.name==="NotAllowedError"||e.name==="SecurityError"))
+    return "Permissão da câmera negada. Toque em Ler QR de novo e permita o uso da câmera — ou digite o código do cartão abaixo.";
+  if(e&&(e.name==="NotFoundError"||e.name==="OverconstrainedError"))
+    return "Não achei uma câmera neste aparelho. Digite o código do cartão abaixo.";
+  if(e&&(e.name==="NotReadableError"||e.name==="AbortError"))
+    return "A câmera está ocupada por outro aplicativo. Feche o outro app e tente de novo — ou digite o código do cartão abaixo.";
+  return "Não foi possível abrir a câmera neste aparelho. Digite o código do cartão abaixo.";
+}
+$("#startCamBtn").addEventListener("click",async()=>{
+  if(scanning)return;
+  if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){
+    showMsg(cameraErrorMessage(null),false);return}
+  try{
+    // Pede a permissão e prefere a câmera traseira (a do QR no caixa).
+    try{stream=await navigator.mediaDevices.getUserMedia(
+      {video:{facingMode:{ideal:"environment"}},audio:false})}
+    catch(e){
+      if(e&&(e.name==="OverconstrainedError"||e.name==="NotFoundError"))
+        stream=await navigator.mediaDevices.getUserMedia(
+          {video:true,audio:false});
+      else throw e;
+    }
+    const v=$("#cam");v.srcObject=stream;
+    v.classList.remove("hidden");$("#stopCamBtn").classList.remove("hidden");
+    await v.play();scanning=true;
+    showMsg("Câmera aberta. Aponte para o QR Code do cartão do cliente. 📷");
+    // Caminho rápido onde existe (Chrome/Edge/Android); onde não
+    // existe (Safari/iPhone, Firefox), decodifica por canvas com o
+    // jsQR embutido no projeto. A imagem nunca sai do aparelho.
+    const detector=("BarcodeDetector" in window)
+      ?new BarcodeDetector({formats:["qr_code"]}):null;
+    const canvas=$("#camCanvas"),ctx=canvas.getContext("2d",
+      {willReadFrequently:true});
+    while(scanning){
+      let raw=null;
+      if(detector){
+        const codes=await detector.detect(v).catch(()=>[]);
+        if(codes.length)raw=codes[0].rawValue;
+      }
+      if(!raw&&typeof jsQR==="function"&&v.videoWidth){
+        const scale=Math.min(1,640/v.videoWidth);
+        canvas.width=Math.round(v.videoWidth*scale);
+        canvas.height=Math.round(v.videoHeight*scale);
+        ctx.drawImage(v,0,0,canvas.width,canvas.height);
+        const frame=ctx.getImageData(0,0,canvas.width,canvas.height);
+        const found=jsQR(frame.data,frame.width,frame.height,
+          {inversionAttempts:"attemptBoth"});
+        if(found&&found.data)raw=found.data;
+      }
+      if(raw){
+        const code=extractCardCode(raw);
+        stopCam();
+        $("#pointsForm").card_code.value=code;
+        $("#redeemForm").card_code.value=code;
+        await launch(code,null);
+        break;
+      }
+      await new Promise(r=>setTimeout(r,250));
+    }
+  }catch(e){stopCam();showMsg(cameraErrorMessage(e),false)}
+});
+function extractCardCode(raw){
+  const text=String(raw||"").trim();
+  try{const url=new URL(text);const q=url.searchParams.get("cliente");
+    if(q)return q.toUpperCase()}catch(e){}
+  const m=text.toUpperCase().match(/FID-[A-Z0-9]+/);
+  return m?m[0]:text.toUpperCase();
+}
+function stopCam(){scanning=false;
+  if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;
+  const v=$("#cam");if(v)v.srcObject=null;
+  $("#cam").classList.add("hidden");$("#stopCamBtn").classList.add("hidden")}
+$("#stopCamBtn").addEventListener("click",()=>{
+  stopCam();showMsg("Câmera fechada. Se quiser, digite o código do cartão.")});
+// Nunca deixar a câmera ligada ao sair da tela.
+window.addEventListener("pagehide",stopCam);
+window.addEventListener("beforeunload",stopCam);
+document.addEventListener("visibilitychange",()=>{
+  if(document.hidden)stopCam()});
+function currentBusinessBody(){
+  return {name:business.name,reward_label:business.reward_label,
+    goal_points:business.goal_points,points_per_purchase:business.points_per_purchase,
+    welcome_points:business.welcome_points,background_color:business.background_color,
+    foreground_color:business.foreground_color,label_color:business.label_color,
+    latitude:business.latitude,longitude:business.longitude,
+    relevant_text:business.relevant_text,logo_text:business.logo_text,
+    strip_symbol:business.strip_symbol||"★",max_distance_m:business.max_distance_m||200};
+}
+async function saveBusiness(patch,okText){
+  const body={...currentBusinessBody(),...patch};
+  await api(`/api/businesses/${business.id}`,{method:"PATCH",body:JSON.stringify(body)});
+  showMsg(okText);refresh();
+}
+$("#businessForm").addEventListener("submit",async ev=>{ev.preventDefault();
+  const body=Object.fromEntries(new FormData(ev.target));
+  for(const k of ["goal_points","points_per_purchase","welcome_points"])body[k]=Number(body[k]);
+  try{await saveBusiness(body,"Regras salvas. ✅")}catch(e){showMsg(e.message,false)}});
+let pendingLogo=null;
+// Loja cuja logomarca está sendo editada: a do próprio login, ou a
+// escolhida na lista do ADM geral (dono do sistema).
+let logoTarget=null;
+function logoSay(text,ok){
+  const el=$("#logoMsg");el.textContent=text;
+  el.className="msg "+(ok?"ok":"bad");
+  if(!ok)showMsg(text,false);
+}
+function currentLogoTarget(){
+  if(logoTarget)return logoTarget;
+  if(business)return{id:business.id,name:business.name,
+    logo_url:business.logo_url};
+  return null;
+}
+function renderLogo(){
+  // Estrela do topo vira a logomarca da loja do login; o cartão de
+  // edição mostra a loja alvo (a própria ou a escolhida no ADM geral).
+  const ownUrl=business&&business.logo_url;
+  $("#brandLogo").innerHTML=ownUrl
+    ?`<img src="${esc(ownUrl)}" alt="Logomarca da loja">`:"⭐";
+  const preview=$("#previewLogoImg");
+  if(ownUrl){preview.src=ownUrl;preview.classList.remove("hidden")}
+  else{preview.removeAttribute("src");preview.classList.add("hidden")}
+  const target=currentLogoTarget();
+  $("#logoForWho").textContent=target
+    ?`Logomarca da loja ${target.name}: aparece no topo do painel `+
+     `dela, no lugar da estrela ⭐, e nas páginas do cliente dela. `+
+     `Sem logomarca, fica a estrela padrão.`
+    :"Escolha uma loja na lista do ADM geral e toque em 🖼 Logomarca nela.";
+  const url=target&&target.logo_url;
+  if(!pendingLogo){
+    const img=$("#logoPreview");
+    if(url){img.src=url;img.classList.remove("hidden");
+      $("#logoStarPreview").classList.add("hidden")}
+    else{img.removeAttribute("src");img.classList.add("hidden");
+      $("#logoStarPreview").classList.remove("hidden")}
+  }
+  $("#logoRemoveBtn").classList.toggle("hidden",!url);
+}
+function goToLogoEditor(){
+  $("#logoCard").classList.remove("hidden");
+  $("#logoCard").scrollIntoView({behavior:"smooth",block:"start"});
+}
+$("#logoTopBtn").addEventListener("click",()=>{
+  if(me&&me.role==="superadmin"&&!business){
+    $("#superCard").scrollIntoView({behavior:"smooth",block:"start"});
+    showMsg("Escolha a loja na lista e toque em 🖼 Logomarca nela.");
+    return;
+  }
+  goToLogoEditor();
+});
+$("#brandLogo").addEventListener("click",()=>$("#logoTopBtn").click());
+$("#logoFile").addEventListener("change",async ev=>{
+  const file=ev.target.files[0];pendingLogo=null;renderLogo();
+  if(!file)return;
+  const fail=t=>{logoSay(t,false);ev.target.value=""};
+  const name=(file.name||"").toLowerCase();
+  if(file.type==="image/svg+xml"||name.endsWith(".svg")){
+    fail("Formato não aceito: SVG pode carregar código escondido. "+
+         "Exporte a logomarca em PNG e envie de novo.");
+    return}
+  if(file.type&&!file.type.startsWith("image/")){
+    fail("Isso não parece uma imagem. Escolha a logomarca em PNG, "+
+         "JPG ou uma foto da galeria do celular.");
+    return}
+  // Foto de celular passa fácil de 1 MB: aceita grande e reduz aqui
+  // mesmo, antes de enviar. Só recusa arquivo absurdamente grande.
+  if(file.size>20*1024*1024){
+    fail("A imagem é grande demais até para ajustar: escolha uma "+
+         "logomarca menor, de preferência em PNG ou JPG.");
+    return}
+  try{
+    let bitmap=null;
+    if(window.createImageBitmap){
+      try{bitmap=await createImageBitmap(file)}catch(e){bitmap=null}
+    }
+    if(!bitmap){
+      const objectUrl=URL.createObjectURL(file);
+      try{
+        bitmap=await new Promise((resolve,reject)=>{
+          const image=new Image();
+          image.onload=()=>resolve(image);
+          image.onerror=reject;
+          image.src=objectUrl;
+        });
+      }finally{URL.revokeObjectURL(objectUrl)}
+    }
+    const w=bitmap.width,h=bitmap.height;
+    if(!w||!h)throw new Error("sem dimensões");
+    const scale=Math.min(1,512/Math.max(w,h));
+    const canvas=document.createElement("canvas");
+    canvas.width=Math.max(1,Math.round(w*scale));
+    canvas.height=Math.max(1,Math.round(h*scale));
+    canvas.getContext("2d").drawImage(bitmap,0,0,canvas.width,canvas.height);
+    if(bitmap.close)bitmap.close();
+    pendingLogo=canvas.toDataURL("image/png");
+    const preview=$("#logoPreview");
+    preview.src=pendingLogo;preview.classList.remove("hidden");
+    $("#logoStarPreview").classList.add("hidden");
+    logoSay("Prévia pronta. Agora toque em 2) Salvar logomarca.",true);
+    renderLogo();
+  }catch(e){
+    fail("Não consegui ler essa imagem neste aparelho. Tente uma "+
+         "logomarca em PNG ou JPG (foto do iPhone em HEIC às vezes "+
+         "não abre no navegador; nesse caso, envie um print da logo "+
+         "ou exporte em PNG).");
+  }
+});
+$("#logoSaveBtn").addEventListener("click",async()=>{
+  const target=currentLogoTarget();
+  if(!target){
+    logoSay("Escolha primeiro a loja: na lista do ADM geral, toque "+
+      "em 🖼 Logomarca na loja certa.",false);
+    return}
+  if(!pendingLogo){
+    logoSay("Falta o passo 1: toque em Escolher a imagem da "+
+      "logomarca, confira a prévia e depois salve.",false);
+    return}
+  const btn=$("#logoSaveBtn");btn.disabled=true;
+  btn.textContent="Salvando logomarca…";
+  try{
+    const r=await api(`/api/businesses/${target.id}/logo`,
+      {method:"PUT",body:JSON.stringify({image_base64:pendingLogo})});
+    pendingLogo=null;$("#logoFile").value="";
+    if(business&&business.id===target.id){
+      business.logo_url=r.logo_url;business.has_logo=true}
+    if(logoTarget&&logoTarget.id===target.id)
+      logoTarget.logo_url=r.logo_url;
+    renderLogo();
+    logoSay(`Logomarca da loja ${target.name} salva. 🖼 A estrela `+
+      `já virou a sua marca no painel e para os clientes.`,true);
+    showMsg("Logomarca salva. 🖼");
+    refresh();
+  }catch(e){
+    logoSay("Não consegui salvar a logomarca: "+e.message+
+      " Confira a internet e tente de novo.",false);
+  }finally{btn.disabled=false;btn.textContent="2) Salvar logomarca"}
+});
+$("#logoRemoveBtn").addEventListener("click",async()=>{
+  const target=currentLogoTarget();
+  if(!target)return;
+  if(!confirm(`Remover a logomarca da loja ${target.name}? `+
+    `As telas voltam para a estrela padrão.`))return;
+  try{
+    await api(`/api/businesses/${target.id}/logo`,{method:"DELETE"});
+    pendingLogo=null;$("#logoFile").value="";
+    if(business&&business.id===target.id){
+      business.logo_url=null;business.has_logo=false}
+    if(logoTarget&&logoTarget.id===target.id)logoTarget.logo_url=null;
+    renderLogo();
+    logoSay("Logomarca removida. ⭐ Voltou a estrela padrão.",true);
+    refresh();
+  }catch(e){logoSay("Não consegui remover: "+e.message,false)}
+});
+function updateDesignPreview(){
+  const f=$("#designForm");if(!f||!business)return;
+  const bg=f.background_color.value||business.background_color;
+  $("#designPreview").style.background=`linear-gradient(150deg, ${bg}, ${bg}dd)`;
+  $("#designPreview").style.color=f.foreground_color.value||"#ffffff";
+  $("#previewLogo").textContent=f.logo_text.value||business.name;
+  $("#previewStamps").textContent=(f.strip_symbol.value||"★").repeat(8)+"☆☆";
+  $("#previewProgress").textContent=`Faltam 2 para ${business.reward_label}`;
+}
+$("#designForm").addEventListener("input",updateDesignPreview);
+$("#designForm").addEventListener("submit",async ev=>{ev.preventDefault();
+  const body=Object.fromEntries(new FormData(ev.target));
+  body.logo_text=body.logo_text||null;body.strip_symbol=body.strip_symbol||"★";
+  try{await saveBusiness(body,"Design salvo. 🎨 Os próximos cartões já saem assim.")}
+  catch(e){showMsg(e.message,false)}});
+$("#locationForm").addEventListener("submit",async ev=>{ev.preventDefault();
+  const body=Object.fromEntries(new FormData(ev.target));
+  for(const k of ["latitude","longitude"])body[k]=body[k]===""?null:Number(body[k]);
+  body.max_distance_m=Number(body.max_distance_m||200);
+  try{await saveBusiness(body,"Localização salva. 📍 O cartão vai aparecer perto da loja.")}
+  catch(e){showMsg(e.message,false)}});
+$("#geoBtn").addEventListener("click",()=>{
+  navigator.geolocation?.getCurrentPosition(p=>{
+    $("#locationForm").latitude.value=p.coords.latitude.toFixed(6);
+    $("#locationForm").longitude.value=p.coords.longitude.toFixed(6);
+    toast("Localização preenchida. Agora salve. 📍");
+  },()=>showMsg("Não consegui pegar a localização.",false))});
+$("#printQrBtn").addEventListener("click",()=>window.print());
+$("#copyUrlBtn").addEventListener("click",async()=>{
+  try{await navigator.clipboard.writeText($("#registerUrl").textContent);toast("Link copiado. 📋")}
+  catch{toast("Copie o link manualmente.")}});
+$("#passwordForm").addEventListener("submit",async ev=>{ev.preventDefault();
+  const body=Object.fromEntries(new FormData(ev.target));
+  if(body.new_password!==body.confirm_password){
+    showMsg("A confirmação não é igual à nova senha.",false);return}
+  try{
+    const r=await api("/api/auth/change-password",
+      {method:"POST",body:JSON.stringify(body)});
+    if(r.token)setToken(r.token);
+    ev.target.reset();
+    showMsg("Senha trocada. 🔑 Use a nova senha no próximo login.");
+  }catch(e){showMsg(e.message,false)}});
+$("#search").addEventListener("input",e=>renderCustomers(e.target.value.trim().toLowerCase()));
+$("#refreshBtn").addEventListener("click",()=>{refresh();toast("Atualizado. ↻")});
+(async()=>{if(!getToken()){location.href="/";return}
+  try{me=await api("/api/auth/me")}catch{setToken("");location.href="/";return}
+  $("#who").textContent=`${me.username} · ${me.role==="superadmin"?"ADM geral (dono do sistema)":me.role==="admin"?"Dono/ADM da loja":"Caixa"}`;
+  if(me.role==="admin"||me.role==="superadmin"){
+    // Logomarca sempre visível para quem pode trocar: ADM da loja e
+    // ADM geral (mesmo sem loja vinculada, ele escolhe na lista).
+    $("#logoCard").classList.remove("hidden");
+    $("#logoTopBtn").classList.remove("hidden");
+  }
+  if((me.role==="admin"||me.role==="superadmin")&&me.business_id)
+    ["#settingsCard","#designCard","#locationCard","#alertsCard"]
+    .forEach(id=>$(id).classList.remove("hidden"));
+  if(!me.business_id){
+    // ADM geral sem loja própria: nada de operacional das outras lojas.
+    ["#kpiGrid","#opsGrid","#customersCard"]
+    .forEach(id=>$(id).classList.add("hidden"));
+    $("#noStoreCard").classList.remove("hidden");
+  }
+  if(me.role==="superadmin")$("#superCard").classList.remove("hidden");
+  const clienteParam=new URLSearchParams(location.search).get("cliente");
+  if(clienteParam){
+    const code=extractCardCode(clienteParam);
+    $("#pointsForm").card_code.value=code;
+    $("#redeemForm").card_code.value=code;
+    showMsg("Cliente "+code+" selecionado pelo QR. Confira e lance os pontos. ⭐");
+  }
+  refresh();setInterval(refresh,30000)})();
+</script>
+</body>
+</html>

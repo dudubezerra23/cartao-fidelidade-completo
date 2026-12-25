@@ -1,0 +1,74 @@
+<!doctype html><html lang="pt-BR"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Meu cartão fidelidade</title><link rel="stylesheet" href="/static/app.css?v=2026-12-25-logo"></head>
+<body><main class="narrow" style="margin-top:5vh">
+<div class="loyalty-card" id="card"><img class="store-logo hidden" id="storeLogo" alt="Logomarca da loja"><div id="storeName" style="font-weight:800;font-size:22px">Carregando…</div>
+<div class="points" id="points"></div><div class="stamps" id="stamps"></div>
+<div id="progress" style="font-weight:700"></div>
+<div id="customer" style="opacity:.9"></div>
+<div id="expiry" style="opacity:.85;font-size:13px;margin-top:4px"></div></div>
+<section class="card center"><h2>🧾 Meu QR Code</h2>
+<p class="sub">Mostre este QR Code no caixa a cada compra: a loja lê e lança seus pontos sem você precisar digitar nada.</p>
+<img class="qr-img" id="customerQr" alt="Meu QR Code de cliente" style="margin-top:12px">
+<p class="sub" id="customerCode"></p></section>
+<section class="card hidden" id="editCard"><h2>✏️ A loja quer atualizar seus dados</h2>
+<p class="sub">Confira o que vai mudar. Nada muda sem a sua aprovação aqui.</p>
+<div id="editRequests"></div>
+<p class="msg" id="editMsg"></p></section>
+<section class="card"><h2>📲 Salvar na Carteira do celular</h2>
+<p class="sub">Salve uma vez e esqueça: os pontos atualizam sozinhos a cada compra e o cartão aparece na tela quando você estiver perto da loja.</p>
+<div style="display:grid;gap:10px;margin-top:14px">
+<button class="wallet-btn" id="appleBtn"> Adicionar à Carteira da Apple</button>
+<button class="wallet-btn google" id="googleBtn">Salvar no Google Wallet</button>
+</div><p class="msg" id="msg"></p>
+<small id="walletNote"></small></section>
+<p class="footer-note">Apresente este cartão no caixa a cada compra para ganhar pontos.</p>
+</main><script src="/static/app.js?v=2026-12-25-logo"></script><script>
+const code=location.pathname.split("/").pop();let data=null;
+async function refresh(){try{data=await api("/api/cards/"+encodeURIComponent(code));
+$("#storeName").textContent=data.business.name;
+if(data.business.logo_url){const logo=$("#storeLogo");if(logo.dataset.src!==data.business.logo_url){logo.dataset.src=data.business.logo_url;logo.src=data.business.logo_url}logo.classList.remove("hidden")}
+$("#points").textContent=data.customer.points+"/"+data.business.goal_points+" pontos";
+$("#stamps").textContent=stamps(data.customer.points,data.business.goal_points);
+$("#progress").textContent=data.customer.progress;
+$("#customer").textContent=data.customer.name+" · "+data.customer.card_code;
+if(data.customer.expires_at){
+const d=new Date(data.customer.expires_at);
+$("#expiry").textContent="⏰ Compre até "+d.toLocaleDateString("pt-BR")+" para não perder seus pontos (3 meses sem comprar exclui o cadastro).";
+}
+$("#card").style.background=`linear-gradient(150deg, ${data.business.background_color}, ${data.business.background_color}dd)`;
+const notes=[];
+if(!data.apple_wallet_ready)notes.push("Carteira da Apple aguardando o certificado da loja.");
+if(!data.google_wallet_ready)notes.push("Google Wallet aguardando a conta de emissor da loja.");
+$("#walletNote").textContent=notes.join(" ");
+}catch(e){$("#storeName").textContent="Cartão não encontrado"}}
+$("#appleBtn").addEventListener("click",async()=>{
+const token=localStorage.getItem("card_token_"+code)||"";
+if(!data.apple_wallet_ready){$("#msg").textContent="A loja ainda está ativando a Carteira da Apple. Seu cartão e pontos já estão salvos aqui.";$("#msg").className="msg bad";return}
+if(!token){$("#msg").textContent="Abra este cartão pelo link do cadastro neste aparelho para adicionar à Carteira.";$("#msg").className="msg bad";return}
+location.href=data.apple_pass_url+"?token="+encodeURIComponent(token)});
+$("#googleBtn").addEventListener("click",async()=>{
+if(!data.google_wallet_ready){$("#msg").textContent="A loja ainda está ativando o Google Wallet. Seu cartão e pontos já estão salvos aqui.";$("#msg").className="msg bad";return}
+try{const d=await api(data.google_save_url);location.href=d.save_url}catch(e){$("#msg").textContent=e.message;$("#msg").className="msg bad"}});
+async function loadQr(){try{const d=await api("/api/cards/"+encodeURIComponent(code)+"/qr");
+$("#customerQr").src=d.qr_image;$("#customerCode").textContent="Seu código: "+d.card_code;}catch(e){}}
+async function loadEditRequests(){try{
+const rows=await api("/api/cards/"+encodeURIComponent(code)+"/edit-requests");
+if(!rows.length){$("#editCard").classList.add("hidden");return}
+$("#editCard").classList.remove("hidden");
+$("#editRequests").innerHTML=rows.map(r=>`<div class="change-row">
+${r.changes.map(c=>`<p><strong>${esc(c.label)}:</strong> ${esc(c.before)} → <strong>${esc(c.after)}</strong></p>`).join("")}
+<div class="btn-row" style="margin-top:10px">
+<button class="primary" data-decision="approve" data-id="${r.id}">✅ Aprovar alteração</button>
+<button data-decision="reject" data-id="${r.id}">Recusar</button></div></div>`).join("");
+}catch(e){}}
+document.addEventListener("click",async ev=>{
+const btn=ev.target.closest("[data-decision]");if(!btn)return;
+btn.disabled=true;
+try{const d=await api("/api/cards/"+encodeURIComponent(code)+"/edit-requests/"+btn.dataset.id+"/decision",
+{method:"POST",body:JSON.stringify({approve:btn.dataset.decision==="approve"})});
+$("#editMsg").textContent=d.request.status==="aprovada"?"✅ Dados atualizados. Obrigado por autorizar!":"Alteração recusada. Seus dados continuam como estavam.";
+$("#editMsg").className="msg ok";loadEditRequests();refresh();
+}catch(e){$("#editMsg").textContent=e.message;$("#editMsg").className="msg bad";btn.disabled=false}});
+refresh();loadQr();loadEditRequests();setInterval(()=>{refresh();loadEditRequests()},15000);
+</script></body></html>
