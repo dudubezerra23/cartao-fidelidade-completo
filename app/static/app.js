@@ -5,7 +5,23 @@ async function api(path,options={}){const res=await fetch(path,{...options,heade
 function esc(v){return String(v??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}
 function toast(text){let el=$("#toast");if(!el){el=document.createElement("div");el.id="toast";document.body.appendChild(el)}el.textContent=text;el.classList.add("show");clearTimeout(el._t);el._t=setTimeout(()=>el.classList.remove("show"),3400)}
 function logout(){setToken("");location.href="/"}
-function stamps(points,goal){let s="";for(let i=0;i<goal;i++)s+=i<points?"★":"☆";return s}
+// Carimbos com o símbolo configurado pela loja (ex.: 🍔): conquistado
+// cheio, faltando apagado. Cada carimbo é um elemento próprio e a
+// fileira quebra em linhas (flex-wrap no CSS), então meta 5/10/15/20
+// nunca estoura a largura do cartão no celular.
+function renderStamps(el,points,goal,symbol){
+  if(!el)return;
+  const sym=(symbol||"★").trim()||"★";
+  el.textContent="";
+  el.setAttribute("aria-label",points+" de "+goal+" pontos");
+  for(let i=0;i<goal;i++){
+    const span=document.createElement("span");
+    span.className="stamp"+(i<points?"":" empty");
+    span.textContent=sym;
+    span.setAttribute("aria-hidden","true");
+    el.appendChild(span);
+  }
+}
 // Ícone da aba do navegador (favicon): logomarca da loja quando ela
 // tem uma; sem logo, o ícone padrão do sistema (estrela em fundo
 // verde). A URL da logo já vem com ?v= que muda a cada troca, então

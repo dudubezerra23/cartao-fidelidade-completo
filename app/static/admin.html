@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Cartão Fidelidade — Painel da Loja</title><link rel="icon" type="image/svg+xml" href="/static/favicon.svg?v=2026-12-25-icone-aba"><link rel="apple-touch-icon" href="/static/favicon.png?v=2026-12-25-icone-aba">
-<link rel="stylesheet" href="/static/app.css?v=2026-12-25-icone-aba">
+<link rel="stylesheet" href="/static/app.css?v=2026-12-25-simbolo-pontos">
 </head>
 <body>
 <div class="shell">
@@ -193,7 +193,7 @@
 <p class="footer-note">🔒 Nome e telefone dos clientes ficam criptografados no banco.</p>
 </div>
 
-<script src="/static/app.js?v=2026-12-25-icone-aba"></script>
+<script src="/static/app.js?v=2026-12-25-simbolo-pontos"></script>
 <script src="/static/jsQR.js?v=2026-12-25-icone-aba"></script>
 <script>
 let me=null,business=null,customers=[];
@@ -647,7 +647,7 @@ function updateDesignPreview(){
   $("#designPreview").style.background=`linear-gradient(150deg, ${bg}, ${bg}dd)`;
   $("#designPreview").style.color=f.foreground_color.value||"#ffffff";
   $("#previewLogo").textContent=f.logo_text.value||business.name;
-  $("#previewStamps").textContent=(f.strip_symbol.value||"★").repeat(8)+"☆☆";
+  renderStamps($("#previewStamps"),8,10,f.strip_symbol.value||"★");
   $("#previewProgress").textContent=`Faltam 2 para ${business.reward_label}`;
 }
 $("#designForm").addEventListener("input",updateDesignPreview);

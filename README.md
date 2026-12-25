@@ -258,3 +258,12 @@ da Google Wallet API já ligada). A sincronização roda depois do
 commit, em thread separada com timeout curto: Google fora do ar, sem
 aprovação ou cliente que nunca salvou o cartão (404) viram só log e
 nunca travam nem quebram a venda no painel.
+
+Atualização 2026-12-25 (símbolo dos carimbos): o símbolo/emoji dos
+pontos configurado no design da loja (ex.: 🍔) agora aparece também
+nas páginas do cliente — cadastro e cartão — e no texto de progresso
+do cartão salvo na carteira, igual à prévia do painel. Antes a API
+pública não expunha o símbolo e o desenho do cliente era estrela
+fixa. A fileira de carimbos quebra em linhas (conquistado cheio,
+faltando apagado), então metas 5/10/15/20 não estouram a largura do
+cartão no celular.

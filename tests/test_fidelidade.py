@@ -1798,3 +1798,67 @@ def test_google_wallet_meta_e_premio_atualizam_classe_e_progresso(
         "textModulesData"][0]["body"]
     assert "hamburguer" in object_patches[-1]["json"][
         "textModulesData"][0]["body"]
+
+
+def test_simbolo_dos_carimbos_chega_as_paginas_do_cliente(client):
+    # Regressão: Eduardo trocou o símbolo para 🍔 no painel (prévia
+    # certa), mas a página do cliente seguia com ☆ fixas porque a
+    # API pública não expunha o símbolo e o desenho era fixo no JS.
+    admin = login(client)
+    business = client.get("/api/businesses", headers=admin).json()[0]
+    body = {**business, "strip_symbol": "🍔", "goal_points": 10}
+    assert client.patch(f"/api/businesses/{business['id']}",
+                        headers=admin, json=body).status_code == 200
+
+    # API pública (cadastro) e API do cartão expõem o símbolo salvo.
+    public = client.get("/api/public/businesses/acai-do-cais").json()
+    assert public["strip_symbol"] == "🍔"
+    card = signup(client)
+    code = card["customer"]["card_code"]
+    data = client.get(f"/api/cards/{code}").json()
+    assert data["business"]["strip_symbol"] == "🍔"
+    # Progresso (página e cartão salvo na carteira) traz a fileira.
+    assert "🍔" in data["customer"]["progress"]
+    assert "☆" in data["customer"]["progress"]
+
+    # Páginas do cliente desenham com o símbolo da loja, não fixo.
+    cadastro = client.get("/loja/acai-do-cais").text
+    assert "renderStamps" in cadastro and "biz.strip_symbol" in cadastro
+    cartao = client.get(f"/cartao/{code}").text
+    assert "renderStamps" in cartao
+    assert "data.business.strip_symbol" in cartao
+    app_js = client.get(
+        "/static/app.js?v=2026-12-25-simbolo-pontos").text
+    assert "function renderStamps" in app_js
+    assert '"★":"☆"' not in app_js  # desenho fixo antigo sumiu
+    # Fileira quebra em linhas: meta 10/15/20 não estoura o cartão.
+    css = client.get("/static/app.css?v=2026-12-25-simbolo-pontos").text
+    assert ".stamps{display:flex;flex-wrap:wrap" in css
+    assert ".stamps .stamp.empty" in css
+
+    # Caixa continua sem alterar o design/símbolo.
+    client.post("/api/users", headers=admin, json={
+        "username": "caixa2", "password": "caixa12345", "role": "caixa"})
+    caixa = login(client, "caixa2", "caixa12345")
+    assert client.patch(f"/api/businesses/{business['id']}",
+                        headers=caixa,
+                        json={**body, "strip_symbol": "🍕"}
+                        ).status_code == 403
+    assert client.get("/api/public/businesses/acai-do-cais"
+                      ).json()["strip_symbol"] == "🍔"
+
+
+def test_simbolo_de_cada_loja_isolado(client):
+    # Outra loja mantém o símbolo dela; trocar numa não vaza p/ outra.
+    admin = login(client)
+    business = client.get("/api/businesses", headers=admin).json()[0]
+    assert client.patch(f"/api/businesses/{business['id']}",
+                        headers=admin,
+                        json={**business, "strip_symbol": "🍔"}
+                        ).status_code == 200
+    created = create_store(client, admin)
+    assert created.status_code == 201, created.text
+    other = client.get("/api/public/businesses/pizzaria-do-ze").json()
+    assert other["strip_symbol"] == "★"  # padrão, sem herdar o 🍔
+    assert client.get("/api/public/businesses/acai-do-cais"
+                      ).json()["strip_symbol"] == "🍔"
