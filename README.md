@@ -30,8 +30,9 @@ mostrando quantos pontos faltam para o prêmio.
    nome/telefone no painel; o cliente vê o antes → depois na página
    do cartão dele e aprova ou recusa. Sem aprovação, nada muda.
 8. **Alerta de quase-prêmio** — quando um cliente fica a exatamente
-   2 pontos do prêmio, aparece um alerta no painel do ADM com nome
-   e telefone dele (dá para marcar como visto).
+   2 pontos do prêmio, aparece um alerta no painel do ADM **daquela
+   loja** com nome e telefone dele (dá para marcar como visto). O
+   alerta não aparece no login de outra loja nem no do ADM geral.
 9. **LGPD no cadastro** — o cliente lê o aviso de privacidade e os
    termos de responsabilidade e precisa aceitar para criar o cartão;
    o aceite fica registrado com data/hora e versão do texto.
@@ -49,12 +50,27 @@ mostrando quantos pontos faltam para o prêmio.
     informando a atual; é assim que o dono da loja troca a senha
     inicial entregue pelo ADM geral. Ao trocar, as outras sessões
     abertas com a senha antiga param de valer.
+12. **Validade de 3 meses sem comprar** — cliente que ficar 3 meses
+    corridos sem pontuar (contados do cadastro ou da última
+    compra/resgate, o que for mais recente) tem cadastro e pontos
+    excluídos automaticamente e precisa se cadastrar de novo, do
+    zero. A regra é avisada em faixa visível na página de cadastro,
+    está nos termos (versão `2026-12-24-v2`) e a data limite aparece
+    no cartão do cliente e na lista de clientes do painel; cada
+    compra renova o prazo. A limpeza roda na subida do servidor e
+    depois no máximo a cada 6 horas, aproveitando as visitas — no
+    Render gratuito, ao acordar ele limpa quem venceu.
 
 ## Papéis: ADM geral, ADM da loja e caixa
 
 - **ADM geral** (dono do sistema): vê a seção **🏪 ADM geral — suas
-  lojas** no painel, cadastra lojas novas com o ADM de cada uma,
-  ativa/desativa lojas e pode configurar qualquer loja. É o usuário
+  lojas** no painel, cadastra lojas novas com o ADM de cada uma e
+  ativa/desativa/exclui lojas. No painel operacional (clientes,
+  alertas, resumo, pontos, regras/design/localização, QR do caixa)
+  ele só enxerga a loja vinculada ao próprio login, igual a
+  qualquer ADM de loja — dados das lojas dos outros não aparecem
+  para ele. Se ele não tiver loja vinculada, o operacional fica
+  oculto com um aviso, restando só a seção ADM geral. É o usuário
   de `ADMIN_USERNAME` (ou de `SUPER_ADMIN_USERNAME`, se você definir):
   na subida do sistema ele é promovido automaticamente, **sem trocar
   a senha e sem passo manual** — o login continua o mesmo. A

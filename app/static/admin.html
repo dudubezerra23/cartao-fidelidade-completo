@@ -17,7 +17,11 @@
   </div>
 </header>
 
-<div class="grid">
+<section class="card hidden" id="noStoreCard">
+  <h2>🏪 Você é o ADM geral</h2>
+  <p class="sub">Você não tem uma loja vinculada ao seu login, então não há painel operacional para mostrar — clientes, alertas e pontos são de cada loja e só aparecem no login dela. Gerencie as lojas na seção <strong>ADM geral — suas lojas</strong> abaixo.</p>
+</section>
+<div class="grid" id="kpiGrid">
   <div class="card kpi"><div class="num" id="stCustomers">–</div><div class="label">clientes com cartão</div></div>
   <div class="card kpi"><div class="num" id="stPurchases">–</div><div class="label">compras pontuadas</div></div>
   <div class="card kpi"><div class="num" id="stIssued">–</div><div class="label">pontos emitidos</div></div>
@@ -54,7 +58,7 @@
   <div id="superCreated"></div>
 </section>
 
-<div class="grid-2">
+<div class="grid-2" id="opsGrid">
   <section class="card">
     <h2>➕ Lançar pontos da compra</h2>
     <p class="sub">Leia o QR do cartão do cliente ou digite o código. Os pontos atualizam sozinhos na Carteira dele.</p>
@@ -93,13 +97,13 @@
   </section>
 </div>
 
-<section class="card">
+<section class="card" id="customersCard">
   <div class="btn-row" style="justify-content:space-between">
     <div><h2>👥 Clientes</h2><p class="sub">Quem tem cartão, quantos pontos e quem já pode resgatar.</p></div>
     <input id="search" type="search" placeholder="🔎 Buscar nome, telefone ou código" style="max-width:340px">
   </div>
   <div class="table-wrap"><table>
-    <thead><tr><th>Cliente</th><th>Telefone</th><th>Código</th><th>Pontos</th><th>Situação</th><th>Ações</th></tr></thead>
+    <thead><tr><th>Cliente</th><th>Telefone</th><th>Código</th><th>Pontos</th><th>Situação</th><th>Validade</th><th>Ações</th></tr></thead>
     <tbody id="customers"></tbody>
   </table></div>
 </section>
@@ -173,12 +177,13 @@ function renderCustomers(q=""){
     <td>${esc(c.name)}</td><td>${esc(c.phone)}</td><td><strong>${esc(c.card_code)}</strong></td>
     <td>${c.points}/${c.goal_points??"—"}</td>
     <td>${c.goal_points&&c.points>=c.goal_points?'<span class="ok">🎁 Prêmio liberado</span>':"Acumulando"}</td>
+    <td>${c.expires_at?new Date(c.expires_at).toLocaleDateString("pt-BR"):"—"}</td>
     <td><div class="btn-row">
       <button data-action="add" data-code="${esc(c.card_code)}">+1 ponto</button>
       <button data-action="redeem" data-code="${esc(c.card_code)}">Resgatar</button>
       ${me&&(me.role==="admin"||me.role==="superadmin")?`<button data-action="edit" data-code="${esc(c.card_code)}">✏️ Editar dados</button>`:""}
       ${c.pending_edit_request?'<span class="ok">⏳ aguardando autorização do cliente</span>':""}
-    </div></td></tr>`).join("")||'<tr><td colspan="6" class="center">Nenhum cliente ainda. Mostre o QR do caixa!</td></tr>';
+    </div></td></tr>`).join("")||'<tr><td colspan="7" class="center">Nenhum cliente ainda. Mostre o QR do caixa!</td></tr>';
 }
 async function refresh(){
   try{
@@ -189,7 +194,7 @@ async function refresh(){
     $("#stPurchases").textContent=summary.purchases;
     $("#stIssued").textContent=summary.points_issued;
     $("#stRedeemed").textContent=summary.rewards_redeemed;
-    business=businesses.find(b=>b.id===me.business_id)||businesses[0];
+    business=businesses.find(b=>b.id===me.business_id)||null;
     customers=list;renderCustomers($("#search").value.trim().toLowerCase());
     if(business){
       const qr=await api(`/api/businesses/${business.slug}/register-qr`);
@@ -201,7 +206,7 @@ async function refresh(){
       updateDesignPreview();
     }
     if(me.role==="superadmin")await renderSuperBusinesses();
-    if(me.role==="admin"||me.role==="superadmin"){
+    if((me.role==="admin"||me.role==="superadmin")&&business){
       const alerts=await api("/api/alerts");
       $("#alertsList").innerHTML=alerts.map(a=>`<div class="alert-item">
         <span>⭐ <strong>${esc(a.name)}</strong> · ${esc(a.phone)} está a
@@ -413,9 +418,15 @@ $("#refreshBtn").addEventListener("click",()=>{refresh();toast("Atualizado. ↻"
 (async()=>{if(!getToken()){location.href="/";return}
   try{me=await api("/api/auth/me")}catch{setToken("");location.href="/";return}
   $("#who").textContent=`${me.username} · ${me.role==="superadmin"?"ADM geral (dono do sistema)":me.role==="admin"?"Dono/ADM da loja":"Caixa"}`;
-  if(me.role==="admin"||me.role==="superadmin")
+  if((me.role==="admin"||me.role==="superadmin")&&me.business_id)
     ["#settingsCard","#designCard","#locationCard","#alertsCard"]
     .forEach(id=>$(id).classList.remove("hidden"));
+  if(!me.business_id){
+    // ADM geral sem loja própria: nada de operacional das outras lojas.
+    ["#kpiGrid","#opsGrid","#customersCard"]
+    .forEach(id=>$(id).classList.add("hidden"));
+    $("#noStoreCard").classList.remove("hidden");
+  }
   if(me.role==="superadmin")$("#superCard").classList.remove("hidden");
   const clienteParam=new URLSearchParams(location.search).get("cliente");
   if(clienteParam){

@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import base64
+import calendar
 import io
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import qrcode
@@ -121,7 +122,7 @@ def _iso(value) -> str | None:
 # Versão do aviso de privacidade/termos mostrada no cadastro. Se o
 # texto mudar, troque a versão: o aceite de cada cliente guarda qual
 # versão ele aceitou e quando.
-TERMS_VERSION = "2026-12-24-v1"
+TERMS_VERSION = "2026-12-24-v2"
 
 
 def terms_text(business_name: str) -> str:
@@ -147,10 +148,92 @@ def terms_text(business_name: str) -> str:
         "6. Responsabilidade: confira se seu nome e telefone estão certos "
         "no cadastro — é por eles que a loja identifica seu cartão. "
         "Guarde o link/QR do seu cartão: quem tiver acesso a ele pode ver "
-        "seus pontos.\n\n"
+        "seus pontos.\n"
+        "7. Validade por uso: se você ficar 3 meses sem comprar/pontuar "
+        "nesta loja (contados do cadastro ou da última compra/resgate, o "
+        "que for mais recente), seu cadastro e seus pontos são excluídos "
+        "automaticamente. Para voltar a participar, é só se cadastrar de "
+        "novo e começar a juntar pontos do zero. A data limite aparece no "
+        "seu cartão e é renovada a cada compra.\n\n"
         "Ao marcar a caixa de aceite e criar o cartão, você confirma que "
         "leu este aviso e concorda com o uso dos seus dados como descrito "
         "acima.")
+
+
+# Expiração por inatividade: cliente que ficar 3 meses corridos sem
+# atualizar o cartão perde pontos E cadastro, e precisa se cadastrar
+# de novo. O prazo conta da atividade mais recente entre o cadastro e
+# o último evento de pontos (boas-vindas, compra, resgate ou ajuste).
+# Edição de dados aprovada NÃO renova o prazo: só compra/resgate.
+INACTIVITY_MONTHS = 3
+# De quanto em quanto tempo o servidor confere quem venceu (além de
+# conferir na subida). No Render gratuito o serviço dorme; ao acordar,
+# a primeira requisição dispara a limpeza se já passou o intervalo.
+INACTIVITY_PURGE_INTERVAL = timedelta(hours=6)
+INACTIVITY_NOTICE = (
+    "⏰ Validade do cartão: se você ficar 3 meses sem comprar/pontuar "
+    "nesta loja, seu cadastro e seus pontos serão excluídos "
+    "automaticamente e você precisará se cadastrar de novo, começando "
+    "do zero. Cada compra renova o prazo — a data limite aparece no "
+    "seu cartão.")
+
+
+def _as_utc(value: datetime) -> datetime:
+    """SQLite devolve datetime sem fuso; trata como UTC."""
+    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+
+
+def add_months(value: datetime, months: int) -> datetime:
+    """Soma meses corridos (ex.: 31/jan + 3 meses = 30/abr)."""
+    month = value.month - 1 + months
+    year = value.year + month // 12
+    month = month % 12 + 1
+    day = min(value.day, calendar.monthrange(year, month)[1])
+    return value.replace(year=year, month=month, day=day)
+
+
+def customer_last_activity(db, customer: Customer) -> datetime:
+    last_event = db.scalar(select(func.max(PointEvent.created_at)).where(
+        PointEvent.customer_id == customer.id))
+    candidates = [_as_utc(customer.created_at)]
+    if last_event is not None:
+        candidates.append(_as_utc(last_event))
+    return max(candidates)
+
+
+def customer_expires_at(db, customer: Customer) -> datetime:
+    return add_months(customer_last_activity(db, customer),
+                      INACTIVITY_MONTHS)
+
+
+def delete_customer(db, customer: Customer) -> None:
+    """Apaga o cliente e tudo dele, sem tocar em mais ninguém."""
+    db.execute(delete(PassDevice).where(
+        PassDevice.serial_number == customer.card_code))
+    db.execute(delete(AdminAlert).where(
+        AdminAlert.customer_id == customer.id))
+    db.execute(delete(CustomerEditRequest).where(
+        CustomerEditRequest.customer_id == customer.id))
+    db.execute(delete(PointEvent).where(
+        PointEvent.customer_id == customer.id))
+    db.delete(customer)
+
+
+def purge_expired_customers(db, now: datetime | None = None) -> int:
+    """Exclui quem passou de 3 meses sem pontuar. Auditoria só com a
+    quantidade, sem nenhum dado pessoal. Retorna quantos saíram."""
+    now = now or datetime.now(timezone.utc)
+    expired = [c for c in db.scalars(select(Customer)).all()
+               if customer_expires_at(db, c) <= now]
+    for customer in expired:
+        delete_customer(db, customer)
+    if expired:
+        db.add(AuditLog(actor="sistema",
+                        action="excluir_clientes_inativos",
+                        detail=f"{len(expired)} cliente(s) sem pontuar "
+                               f"há {INACTIVITY_MONTHS} meses"))
+    db.commit()
+    return len(expired)
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -202,6 +285,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app = FastAPI(title="Cartão Fidelidade Wallet", version="1.0.0")
     app.state.settings = settings
     app.state.session_factory = session_factory
+    app.state.last_inactivity_purge = None
+
+    @app.middleware("http")
+    async def purge_inactive_customers(request: Request, call_next):
+        """Timer de inatividade: confere na subida (abaixo) e depois
+        no máximo a cada INACTIVITY_PURGE_INTERVAL, aproveitando as
+        requisições — assim funciona mesmo no Render gratuito, que
+        dorme: ao acordar, a primeira visita limpa quem venceu."""
+        now = datetime.now(timezone.utc)
+        last = app.state.last_inactivity_purge
+        if last is None or now - last >= INACTIVITY_PURGE_INTERVAL:
+            # Marca antes de rodar: trava contra rodar toda hora e
+            # contra duas requisições simultâneas dispararem juntas.
+            app.state.last_inactivity_purge = now
+            try:
+                with session_factory() as db:
+                    purge_expired_customers(db, now)
+            except Exception:
+                pass  # limpeza nunca pode derrubar uma requisição
+        return await call_next(request)
 
     # Loja de demonstração + admin inicial (primeira subida).
     with session_factory() as db:
@@ -261,6 +364,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                 action="promoveu_adm_geral",
                                 detail=owner.username))
                 db.commit()
+        # Timer de inatividade na subida: quem venceu os 3 meses
+        # enquanto o servidor dormia/estava desligado sai agora.
+        purge_expired_customers(db)
+        app.state.last_inactivity_purge = datetime.now(timezone.utc)
 
     def get_db():
         with session_factory() as db:
@@ -309,11 +416,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return user
 
     def ensure_business_access(user: User, business_id: int) -> None:
-        """Isolamento entre lojas: fora o ADM geral, cada usuário só
-        enxerga e altera a própria loja."""
-        if is_super(user):
-            return
-        if not user.business_id or user.business_id != business_id:
+        """Isolamento entre lojas no painel operacional: TODO usuário,
+        inclusive o ADM geral, só enxerga e altera a loja vinculada ao
+        próprio login. O ADM geral gerencia as lojas (criar/ativar/
+        desativar/excluir) na seção própria /api/super/*, mas não vê
+        clientes, alertas nem pontos das lojas dos outros."""
+        if not user.business_id:
+            raise HTTPException(
+                403, "você não tem uma loja vinculada ao seu login; "
+                     "use a seção ADM geral para gerenciar as lojas")
+        if user.business_id != business_id:
             raise HTTPException(403, "isso é de outra loja")
 
     def audit(db, actor, action, detail=None):
@@ -335,6 +447,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             Customer.active.is_(True)))
         if customer is None:
             raise HTTPException(404, "cartão não encontrado")
+        if customer_expires_at(db, customer) <= datetime.now(timezone.utc):
+            # Passou de 3 meses sem pontuar: cadastro e pontos
+            # excluídos; para voltar, cadastra de novo do zero.
+            delete_customer(db, customer)
+            db.add(AuditLog(actor="sistema",
+                            action="excluir_clientes_inativos",
+                            detail="1 cliente(s) sem pontuar há "
+                                   f"{INACTIVITY_MONTHS} meses"))
+            db.commit()
+            raise HTTPException(
+                404, "cartão expirado por inatividade: cadastre-se de "
+                     "novo na loja para começar do zero")
         return customer
 
     def card_payload(db, business, customer, request) -> dict:
@@ -347,6 +471,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "customer": {"name": customer.name,
                          "card_code": customer.card_code,
                          "points": customer.points,
+                         "expires_at": _iso(customer_expires_at(db, customer)),
+                         "inactivity_notice": INACTIVITY_NOTICE,
                          "progress": progress_text(business, customer),
                          "reward_ready": customer.points >= business.goal_points},
             "apple_wallet_ready": settings.apple_wallet_ready,
@@ -497,17 +623,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         username = data.username.strip()
         if len(username) < 3:
             raise HTTPException(422, "usuário precisa de ao menos 3 letras")
-        if is_super(admin):
-            business_id = data.business_id or admin.business_id
-        else:
+        # Usuário novo nasce só na loja vinculada a quem cria — nem o
+        # ADM geral cria usuário dentro da loja de outra pessoa por
+        # aqui (ADM de loja nova nasce no cadastro da loja, /api/super).
+        if data.business_id is not None and \
+                data.business_id != admin.business_id:
+            raise HTTPException(403, "isso é de outra loja")
+        if not is_super(admin) and data.role != "caixa":
             # ADM de loja só cria caixa, e só da própria loja.
-            if data.role != "caixa":
-                raise HTTPException(
-                    403, "o ADM da loja só cria usuário de caixa; "
-                         "ADM de loja quem cria é o ADM geral")
-            business_id = admin.business_id
+            raise HTTPException(
+                403, "o ADM da loja só cria usuário de caixa; "
+                     "ADM de loja quem cria é o ADM geral")
+        business_id = admin.business_id
         if not business_id or db.get(Business, business_id) is None:
-            raise HTTPException(422, "loja não encontrada para o usuário")
+            raise HTTPException(
+                403, "você não tem uma loja vinculada ao seu login")
         if db.scalar(select(User).where(
                 User.username_hash == blind_index(username, "username"))):
             raise HTTPException(409, "usuário já existe")
@@ -536,10 +666,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/businesses")
     def list_businesses(db: Session = Depends(get_db),
                         user: User = Depends(current_user)):
-        query = select(Business).order_by(Business.name)
-        if not is_super(user):
-            # Equipe de loja só enxerga a própria loja.
-            query = query.where(Business.id == user.business_id)
+        # Painel operacional: só a loja vinculada ao login, inclusive
+        # para o ADM geral (a lista de todas as lojas é /api/super/*).
+        if not user.business_id:
+            return []
+        query = select(Business).where(
+            Business.id == user.business_id).order_by(Business.name)
         return [business_payload(b) for b in db.scalars(query).all()]
 
     @app.post("/api/businesses", status_code=201)
@@ -699,9 +831,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if business is None:
             raise HTTPException(404, "loja não encontrada")
         ensure_business_access(admin, business.id)
-        if data.active is not None and not is_super(admin):
+        if data.active is not None and data.active != business.active:
             raise HTTPException(
-                403, "ativar/desativar loja é só com o ADM geral")
+                403, "ativar/desativar loja é na seção ADM geral")
         for field_name, value in data.model_dump(exclude={"slug"}).items():
             if field_name == "active" and value is None:
                 continue
@@ -740,6 +872,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "welcome_points": business.welcome_points,
                 "background_color": business.background_color,
                 "foreground_color": business.foreground_color,
+                "inactivity_months": INACTIVITY_MONTHS,
+                "inactivity_notice": INACTIVITY_NOTICE,
                 "terms_version": TERMS_VERSION,
                 "terms_text": terms_text(business.name)}
 
@@ -757,6 +891,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             Customer.business_id == business.id,
             Customer.phone_hash == blind_index(data.phone, "phone"),
             Customer.active.is_(True)))
+        if existing is not None and customer_expires_at(db, existing) \
+                <= datetime.now(timezone.utc):
+            # Venceu os 3 meses sem pontuar: o cadastro antigo é
+            # excluído e este vira um cadastro novo, do zero.
+            delete_customer(db, existing)
+            db.flush()
+            existing = None
         if existing is not None:
             # Já tem cartão: devolve o mesmo (não duplica pontos).
             # Se ele ainda não tinha aceite registrado, registra agora.
@@ -958,15 +1099,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/customers")
     def list_customers(q: str = "", db: Session = Depends(get_db),
                        user: User = Depends(current_user)):
-        query = select(Customer).order_by(Customer.updated_at.desc())
-        if not is_super(user):
-            query = query.where(Customer.business_id == user.business_id)
+        if not user.business_id:
+            return []
+        query = select(Customer).where(
+            Customer.business_id == user.business_id).order_by(
+            Customer.updated_at.desc())
         rows = db.scalars(query.limit(500)).all()
         pending_query = select(CustomerEditRequest.customer_id).where(
-            CustomerEditRequest.status == "pendente")
-        if not is_super(user):
-            pending_query = pending_query.where(
-                CustomerEditRequest.business_id == user.business_id)
+            CustomerEditRequest.status == "pendente",
+            CustomerEditRequest.business_id == user.business_id)
         pending_edit_ids = set(db.scalars(pending_query).all())
         needle = q.strip().lower()
         result = []
@@ -985,6 +1126,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "terms_accepted_at": _iso(c.terms_accepted_at),
                 "terms_version": c.terms_version,
                 "pending_edit_request": c.id in pending_edit_ids,
+                "expires_at": _iso(customer_expires_at(db, c)),
                 "updated_at": _iso(c.updated_at)})
         return result
 
@@ -1035,11 +1177,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/edit-requests")
     def list_edit_requests(db: Session = Depends(get_db),
                            admin: User = Depends(require_admin)):
-        query = select(CustomerEditRequest).order_by(
+        if not admin.business_id:
+            return []
+        query = select(CustomerEditRequest).where(
+            CustomerEditRequest.business_id == admin.business_id).order_by(
             CustomerEditRequest.created_at.desc())
-        if not is_super(admin):
-            query = query.where(
-                CustomerEditRequest.business_id == admin.business_id)
         rows = db.scalars(query.limit(100)).all()
         result = []
         for req in rows:
@@ -1055,11 +1197,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/alerts")
     def list_alerts(db: Session = Depends(get_db),
                     admin: User = Depends(require_admin)):
+        if not admin.business_id:
+            return []
         query = select(AdminAlert).where(
-            AdminAlert.status == "ativa").order_by(
+            AdminAlert.status == "ativa",
+            AdminAlert.business_id == admin.business_id).order_by(
             AdminAlert.created_at.desc())
-        if not is_super(admin):
-            query = query.where(AdminAlert.business_id == admin.business_id)
         rows = db.scalars(query).all()
         result = []
         for alert in rows:
@@ -1095,13 +1238,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/reports/summary")
     def summary(db: Session = Depends(get_db),
                 user: User = Depends(current_user)):
-        customers_query = select(func.count(Customer.id))
-        events_query = select(PointEvent)
-        if not is_super(user):
-            customers_query = customers_query.where(
-                Customer.business_id == user.business_id)
-            events_query = events_query.where(
-                PointEvent.business_id == user.business_id)
+        # Resumo só da loja vinculada — ADM geral sem loja vê zeros,
+        # nunca os números das lojas dos outros.
+        customers_query = select(func.count(Customer.id)).where(
+            Customer.business_id == user.business_id)
+        events_query = select(PointEvent).where(
+            PointEvent.business_id == user.business_id)
         customers = db.scalar(customers_query) or 0
         events = db.scalars(events_query).all()
         return {

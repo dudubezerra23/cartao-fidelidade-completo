@@ -565,8 +565,9 @@ def test_cliente_se_cadastra_na_loja_nova_e_isolamento(client):
     assert [c["name"] for c in pizza_customers] == ["Maria Pizza"]
     demo_admin_customers = client.get("/api/customers",
                                       headers=super_admin).json()
-    assert {c["name"] for c in demo_admin_customers} == \
-        {"Ana Souza", "Maria Pizza"}  # ADM geral enxerga tudo
+    # ADM geral só opera a loja vinculada a ele (a de demonstração):
+    # cliente da pizzaria NÃO aparece no painel dele.
+    assert {c["name"] for c in demo_admin_customers} == {"Ana Souza"}
 
     # ADM da pizzaria não lança ponto nem resgata cartão da outra loja.
     assert client.post("/api/points/add", headers=store_admin,
@@ -594,7 +595,7 @@ def test_cliente_se_cadastra_na_loja_nova_e_isolamento(client):
     assert summary["customers"] == 1
 
     # Na própria loja funciona: lança ponto até faltar 2 (meta 8) e o
-    # alerta aparece só para o ADM dela (e para o ADM geral).
+    # alerta aparece SÓ para o ADM dela — não para o ADM geral.
     result = client.post("/api/points/add", headers=store_admin,
                          json={"card_code": pizza_code,
                                "points": 5}).json()
@@ -602,12 +603,17 @@ def test_cliente_se_cadastra_na_loja_nova_e_isolamento(client):
     alerts = client.get("/api/alerts", headers=store_admin).json()
     assert len(alerts) == 1 and alerts[0]["name"] == "Maria Pizza"
     assert alerts[0]["phone"] == "(71) 96666-3333"
-    # ADM geral configura qualquer loja (regras/design/localização).
+    # ADM geral NÃO configura a loja dos outros (regras/design/
+    # localização são do dono daquela loja) nem vê o alerta dela.
     assert client.patch(f"/api/businesses/{store['id']}",
                         headers=super_admin,
                         json={**store, "background_color": "#7c2d12",
                               "latitude": -12.97, "longitude": -38.50}
-                        ).status_code == 200
+                        ).status_code == 403
+    assert client.get("/api/alerts", headers=super_admin).json() == []
+    # E o resumo dele só conta a loja dele.
+    assert client.get("/api/reports/summary",
+                      headers=super_admin).json()["customers"] == 1
 
 
 def test_desativar_loja_bloqueia_cadastro_e_login_sem_apagar(client):
@@ -811,3 +817,207 @@ def test_trocar_propria_senha(client):
                              "confirm_password": "caixaNova123"}
                        ).status_code == 200
     login(client, "caixapizza", "caixaNova123")
+
+
+def _age_customer(tmp_path, card_code, days):
+    """Envelhece cadastro e eventos do cliente no banco de teste."""
+    import sqlite3 as _sqlite3
+    when = (datetime.now(timezone.utc) - timedelta(days=days)).strftime(
+        "%Y-%m-%d %H:%M:%S")
+    raw = _sqlite3.connect(tmp_path / "fidelidade.db")
+    raw.execute("UPDATE customers SET created_at=? WHERE card_code=?",
+                (when, card_code))
+    raw.execute(
+        "UPDATE point_events SET created_at=? WHERE customer_id="
+        "(SELECT id FROM customers WHERE card_code=?)", (when, card_code))
+    raw.commit(); raw.close()
+
+
+def test_alerta_da_loja_b_nao_vaza_para_adm_geral_nem_outra_loja(client):
+    # Regressão do print de Eduardo: cliente da loja nova a 2 pontos
+    # do prêmio gerava alerta também no login do ADM geral.
+    super_admin = login(client)  # vinculado à loja de demonstração (A)
+    demo_card = signup(client)
+    demo_code = demo_card["customer"]["card_code"]
+    store_b = create_store(client, super_admin).json()
+    admin_b = login(client, "pizzariaze", "pizza12345")
+    client.post("/api/users", headers=admin_b, json={
+        "username": "caixapizza", "password": "caixa12345",
+        "role": "caixa"})
+    caixa_b = login(client, "caixapizza", "caixa12345")
+    card_b = client.post(
+        "/api/public/businesses/pizzaria-do-ze/signup",
+        json={"name": "Maria Pizza", "phone": "(71) 96666-3333",
+              "accept_terms": True}).json()
+    code_b = card_b["customer"]["card_code"]
+    # Cliente da loja B a exatamente 2 pontos (meta 8) e cliente da
+    # loja A também a 2 pontos (meta 10): cada alerta só na sua loja.
+    client.post("/api/points/add", headers=admin_b,
+                json={"card_code": code_b, "points": 5})
+    client.post("/api/points/add", headers=super_admin,
+                json={"card_code": demo_code, "points": 7})
+
+    alerts_super = client.get("/api/alerts", headers=super_admin).json()
+    assert [a["name"] for a in alerts_super] == ["Ana Souza"]
+    alerts_b = client.get("/api/alerts", headers=admin_b).json()
+    assert [a["name"] for a in alerts_b] == ["Maria Pizza"]
+    assert client.get("/api/alerts", headers=caixa_b).status_code == 403
+
+    # Rota a rota: ADM geral (dono da A) não opera a loja B.
+    assert [c["name"] for c in client.get(
+        "/api/customers", headers=super_admin).json()] == ["Ana Souza"]
+    assert client.get("/api/reports/summary",
+                      headers=super_admin).json()["customers"] == 1
+    assert [b["slug"] for b in client.get(
+        "/api/businesses", headers=super_admin).json()] == ["acai-do-cais"]
+    assert client.post("/api/points/add", headers=super_admin,
+                       json={"card_code": code_b}).status_code == 403
+    assert client.post("/api/points/redeem", headers=super_admin,
+                       json={"card_code": code_b}).status_code == 403
+    assert client.post(f"/api/customers/{code_b}/edit-request",
+                       headers=super_admin,
+                       json={"name": "Invadida"}).status_code == 403
+    assert client.get("/api/edit-requests",
+                      headers=super_admin).json() == []
+    assert client.post(f"/api/alerts/{alerts_b[0]['id']}/dismiss",
+                       headers=super_admin).status_code == 403
+    assert client.get("/api/businesses/pizzaria-do-ze/register-qr",
+                      headers=super_admin).status_code == 403
+    assert client.patch(f"/api/businesses/{store_b['id']}",
+                        headers=super_admin,
+                        json={**store_b, "name": "Invadida"}
+                        ).status_code == 403
+    assert client.post("/api/users", headers=super_admin, json={
+        "username": "invasor", "password": "invasor123", "role": "caixa",
+        "business_id": store_b["id"]}).status_code == 403
+    # Mas a seção ADM geral continua listando/gerenciando as lojas.
+    stores = client.get("/api/super/businesses",
+                        headers=super_admin).json()
+    assert {b["slug"] for b in stores} == {"acai-do-cais",
+                                           "pizzaria-do-ze"}
+
+
+def test_adm_geral_sem_loja_vinculada_nao_ve_operacional(client, tmp_path):
+    super_admin = login(client)
+    store_b = create_store(client, super_admin).json()
+    admin_b = login(client, "pizzariaze", "pizza12345")
+    card_b = client.post(
+        "/api/public/businesses/pizzaria-do-ze/signup",
+        json={"name": "Maria Pizza", "phone": "(71) 96666-3333",
+              "accept_terms": True}).json()
+    client.post("/api/points/add", headers=admin_b,
+                json={"card_code": card_b["customer"]["card_code"],
+                      "points": 5})  # alerta ativo na loja B
+    # Eduardo exclui a própria loja: continua ADM geral, sem vínculo.
+    demo = [b for b in client.get("/api/super/businesses",
+                                  headers=super_admin).json()
+            if b["slug"] == "acai-do-cais"][0]
+    assert client.request(
+        "DELETE", f"/api/super/businesses/{demo['id']}",
+        headers=super_admin,
+        json={"confirm": demo["slug"]}).status_code == 200
+    me = client.get("/api/auth/me", headers=super_admin).json()
+    assert me["role"] == "superadmin" and me["business_id"] is None
+    # Operacional vazio/zerado: nada da loja B vaza.
+    assert client.get("/api/customers", headers=super_admin).json() == []
+    assert client.get("/api/alerts", headers=super_admin).json() == []
+    assert client.get("/api/edit-requests",
+                      headers=super_admin).json() == []
+    assert client.get("/api/businesses", headers=super_admin).json() == []
+    summary = client.get("/api/reports/summary",
+                         headers=super_admin).json()
+    assert summary == {"customers": 0, "points_issued": 0,
+                       "rewards_redeemed": 0, "purchases": 0}
+    assert client.post("/api/points/add", headers=super_admin,
+                       json={"card_code": card_b["customer"]["card_code"]}
+                       ).status_code == 403
+    assert client.get("/api/businesses/pizzaria-do-ze/register-qr",
+                      headers=super_admin).status_code == 403
+    # Página do painel tem o aviso de "sem loja vinculada".
+    page = client.get("/admin").text
+    assert "não tem uma loja vinculada" in page
+    # E ele segue gerenciando lojas na seção geral.
+    assert len(client.get("/api/super/businesses",
+                          headers=super_admin).json()) == 1
+
+
+def test_cliente_inativo_3_meses_excluido_e_recadastra_do_zero(
+        client, tmp_path):
+    admin = login(client)
+    old = signup(client, name="Cliente Antigo",
+                 phone="(71) 97777-1111")
+    old_code = old["customer"]["card_code"]
+    client.post("/api/points/add", headers=admin,
+                json={"card_code": old_code, "points": 4})
+    active = signup(client)  # Ana, ativa
+    # Antigo: última atividade há mais de 3 meses.
+    _age_customer(tmp_path, old_code, days=100)
+    # Reiniciar o servidor dispara a limpeza na subida.
+    client2 = TestClient(create_app(make_settings(tmp_path)))
+    admin2 = login(client2)
+    names = [c["name"] for c in client2.get(
+        "/api/customers", headers=admin2).json()]
+    assert names == ["Ana Souza"]  # ativo fica, vencido saiu
+    assert client2.get(f"/api/cards/{old_code}").status_code == 404
+    assert client2.get("/health").json()["counts"]["customers"] == 1
+    # Recadastro com o mesmo telefone: cartão novo, do zero.
+    again = client2.post(
+        "/api/public/businesses/acai-do-cais/signup",
+        json={"name": "Cliente Antigo", "phone": "(71) 97777-1111",
+              "accept_terms": True})
+    assert again.status_code == 201, again.text
+    assert again.json()["already_registered"] is False
+    assert again.json()["customer"]["card_code"] != old_code
+    assert again.json()["customer"]["points"] == 1  # só boas-vindas
+
+
+def test_compra_renova_prazo_e_dentro_do_prazo_nao_exclui(
+        client, tmp_path):
+    admin = login(client)
+    card = signup(client)
+    code = card["customer"]["card_code"]
+    assert card["customer"]["expires_at"]  # data limite no cartão
+    # 80 dias sem comprar: ainda dentro dos 3 meses, não exclui.
+    _age_customer(tmp_path, code, days=80)
+    client2 = TestClient(create_app(make_settings(tmp_path)))
+    admin2 = login(client2)
+    assert client2.get(f"/api/cards/{code}").status_code == 200
+    before = client2.get(f"/api/cards/{code}").json(
+    )["customer"]["expires_at"]
+    # Compra renova: a data limite anda para daqui a 3 meses.
+    client2.post("/api/points/add", headers=admin2,
+                 json={"card_code": code})
+    after = client2.get(f"/api/cards/{code}").json(
+    )["customer"]["expires_at"]
+    assert after > before
+    # Mesmo envelhecendo o cadastro, a compra recente segura o cartão.
+    import sqlite3 as _sqlite3
+    raw = _sqlite3.connect(tmp_path / "fidelidade.db")
+    raw.execute("UPDATE customers SET created_at=? WHERE card_code=?",
+                ((datetime.now(timezone.utc)
+                  - timedelta(days=200)).strftime("%Y-%m-%d %H:%M:%S"),
+                 code))
+    raw.commit(); raw.close()
+    client3 = TestClient(create_app(make_settings(tmp_path)))
+    assert client3.get(f"/api/cards/{code}").status_code == 200
+
+
+def test_aviso_expiracao_no_cadastro_cartao_e_termos(client):
+    public = client.get("/api/public/businesses/acai-do-cais").json()
+    assert public["inactivity_months"] == 3
+    assert "3 meses sem comprar" in public["inactivity_notice"]
+    assert "excluídos" in public["inactivity_notice"]
+    assert "3 meses sem comprar/pontuar" in public["terms_text"]
+    assert public["terms_version"] == "2026-12-24-v2"
+    # Faixa visível na página de cadastro, sem travar o formulário.
+    page = client.get("/loja/acai-do-cais").text
+    assert "Validade do cartão" in page
+    assert "3 meses sem comprar/pontuar" in page
+    # Cartão mostra a data limite para não perder os pontos.
+    card = signup(client)
+    card_page = client.get(
+        f"/cartao/{card['customer']['card_code']}").text
+    assert "para não perder seus pontos" in card_page
+    assert card["customer"]["expires_at"]
+    assert "3 meses" in card["customer"]["inactivity_notice"]
+
