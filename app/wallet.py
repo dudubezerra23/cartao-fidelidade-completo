@@ -22,6 +22,8 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import re
+import time
 import zipfile
 from pathlib import Path
 
@@ -30,7 +32,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.serialization import pkcs7
 from PIL import Image, ImageDraw, ImageFont
 
-from .config import Settings
+from .config import Settings, load_google_service_account
 from .models import Business, Customer
 
 
@@ -199,16 +201,21 @@ def google_save_url(settings: Settings, business: Business,
     """Link 'Salvar no Google Wallet' (JWT RS256 da conta de serviço)."""
     import jwt as pyjwt
 
-    service_account = json.loads(
-        Path(settings.google_service_account_path).read_text())
-    issuer = settings.google_issuer_id
+    # Valida emissor, JSON, client_email e chave carregável; qualquer
+    # problema vira GoogleWalletConfigError com motivo seguro.
+    service_account = load_google_service_account(
+        settings.google_issuer_id, settings.google_service_account_path)
+    issuer = settings.google_issuer_id.strip()
+    background = business.background_color or ""
+    if not re.fullmatch(r"#[0-9a-fA-F]{6}", background):
+        background = "#14532d"
     class_id = f"{issuer}.{business.slug}-fidelidade"
     object_id = f"{issuer}.{customer.card_code}"
     claims = {
         "iss": service_account["client_email"],
         "aud": "google",
         "typ": "savetowallet",
-        "iat": 0,
+        "iat": int(time.time()),
         "origins": [base_url] if base_url else [],
         "payload": {
             "loyaltyClasses": [{
@@ -216,11 +223,12 @@ def google_save_url(settings: Settings, business: Business,
                 "issuerName": business.name,
                 "programName": f"Fidelidade {business.name}",
                 "reviewStatus": "UNDER_REVIEW",
-                "hexBackgroundColor": business.background_color,
+                "hexBackgroundColor": background,
                 "locations": ([{
                     "latitude": business.latitude,
                     "longitude": business.longitude,
-                }] if business.latitude is not None else []),
+                }] if business.latitude is not None
+                    and business.longitude is not None else []),
             }],
             "loyaltyObjects": [{
                 "id": object_id,

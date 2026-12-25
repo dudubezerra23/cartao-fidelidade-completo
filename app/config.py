@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -37,6 +38,77 @@ def _path_env(name: str) -> str:
     return str(path if path.is_absolute() else (PROJECT_ROOT / path).resolve())
 
 
+class GoogleWalletConfigError(Exception):
+    """Configuração da Google Wallet inválida, com motivo seguro.
+
+    O ``reason`` é um código curto para diagnóstico (health/log) e
+    nunca carrega conteúdo da chave nem dado pessoal.
+    """
+
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
+
+
+def _normalize_private_key(raw: str) -> str:
+    """Aceita a chave como o Google entrega e como ela costuma colar.
+
+    No JSON baixado do Google Cloud os ``\\n`` já viram quebras reais
+    ao ler o JSON. Mas se o conteúdo foi copiado de algum lugar onde
+    os ``\\n`` ficaram literais, ou veio com espaços/aspas em volta,
+    normaliza para o PEM que o PyJWT/cryptography aceita.
+    """
+    key = (raw or "").strip().strip('"').strip("'").strip()
+    if "\\n" in key:
+        key = key.replace("\\r\\n", "\n").replace("\\n", "\n")
+    return key.strip() + "\n"
+
+
+def load_google_service_account(issuer_id: str, path: str) -> dict:
+    """Lê e valida de verdade a conta de serviço da Google Wallet.
+
+    Existir o arquivo não basta: ele precisa ser JSON válido (com ou
+    sem BOM), ter ``client_email`` e ``private_key`` e a chave
+    precisa carregar como RSA. Qualquer problema vira
+    GoogleWalletConfigError com motivo seguro, nunca um 500 cru.
+    """
+    if not (issuer_id or "").strip():
+        raise GoogleWalletConfigError("emissor_nao_configurado")
+    if not (path or "").strip():
+        raise GoogleWalletConfigError("arquivo_nao_configurado")
+    file_path = Path(path)
+    if not file_path.is_file():
+        raise GoogleWalletConfigError("arquivo_nao_encontrado")
+    try:
+        # utf-8-sig descarta BOM se o arquivo foi salvo com ele.
+        text = file_path.read_bytes().decode("utf-8-sig")
+    except (OSError, UnicodeDecodeError):
+        raise GoogleWalletConfigError("arquivo_ilegivel") from None
+    try:
+        data = json.loads(text.strip())
+    except (json.JSONDecodeError, ValueError):
+        raise GoogleWalletConfigError("arquivo_invalido") from None
+    if not isinstance(data, dict):
+        raise GoogleWalletConfigError("arquivo_invalido")
+    client_email = str(data.get("client_email") or "").strip()
+    if not client_email or "@" not in client_email:
+        raise GoogleWalletConfigError("sem_client_email")
+    private_key = _normalize_private_key(str(data.get("private_key") or ""))
+    if "PRIVATE KEY" not in private_key:
+        raise GoogleWalletConfigError("sem_private_key")
+    try:
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric import rsa
+
+        loaded = serialization.load_pem_private_key(
+            private_key.encode(), password=None)
+    except Exception:
+        raise GoogleWalletConfigError("chave_invalida") from None
+    if not isinstance(loaded, rsa.RSAPrivateKey):
+        raise GoogleWalletConfigError("chave_invalida")
+    return {"client_email": client_email, "private_key": private_key}
+
+
 @dataclass
 class Settings:
     database_url: str = field(default_factory=lambda: normalize_database_url(
@@ -57,7 +129,7 @@ class Settings:
     super_admin_username: str = field(default_factory=lambda: os.getenv(
         "SUPER_ADMIN_USERNAME", ""))
     public_base_url: str = field(default_factory=lambda: os.getenv(
-        "PUBLIC_BASE_URL", "").rstrip("/"))
+        "PUBLIC_BASE_URL", "").strip().rstrip("/"))
 
     # ---- Apple Wallet (exige conta Apple Developer do dono do negócio)
     apple_pass_type_id: str = field(default_factory=lambda: os.getenv(
@@ -75,9 +147,11 @@ class Settings:
 
     # ---- Google Wallet (exige conta de emissor no Google Pay & Wallet Console)
     google_issuer_id: str = field(default_factory=lambda: os.getenv(
-        "GOOGLE_ISSUER_ID", ""))
+        "GOOGLE_ISSUER_ID", "").strip())
     google_service_account_path: str = field(default_factory=lambda: _path_env(
         "GOOGLE_SERVICE_ACCOUNT_PATH"))      # JSON da conta de serviço
+    _google_status_cache: tuple | None = field(
+        default=None, repr=False, compare=False)
 
     def sqlite_path(self) -> Path | None:
         prefix = "sqlite:///"
@@ -104,7 +178,34 @@ class Settings:
                     and self.apple_key_path and Path(self.apple_key_path).exists()
                     and self.apple_wwdr_path and Path(self.apple_wwdr_path).exists())
 
+    def google_wallet_status(self) -> tuple[bool, str | None]:
+        """(pronto, motivo seguro). Valida o arquivo, não só a existência.
+
+        O resultado fica em cache enquanto emissor/caminho/arquivo
+        (tamanho e modificação) não mudarem, para o /health não reler
+        e recarregar a chave a cada chamada.
+        """
+        path = Path(self.google_service_account_path) \
+            if self.google_service_account_path else None
+        try:
+            stat = path.stat() if path is not None else None
+            stamp = (stat.st_mtime_ns, stat.st_size) if stat else None
+        except OSError:
+            stamp = None
+        cache_key = (self.google_issuer_id,
+                     self.google_service_account_path, stamp)
+        if self._google_status_cache is not None \
+                and self._google_status_cache[0] == cache_key:
+            return self._google_status_cache[1]
+        try:
+            load_google_service_account(self.google_issuer_id,
+                                        self.google_service_account_path)
+            status = (True, None)
+        except GoogleWalletConfigError as exc:
+            status = (False, exc.reason)
+        self._google_status_cache = (cache_key, status)
+        return status
+
     @property
     def google_wallet_ready(self) -> bool:
-        return bool(self.google_issuer_id and self.google_service_account_path
-                    and Path(self.google_service_account_path).exists())
+        return self.google_wallet_status()[0]

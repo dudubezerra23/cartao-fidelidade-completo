@@ -69,6 +69,12 @@ Pré-requisito: conta de emissor no
    PUBLIC_BASE_URL=https://fidelidade.sualoja.com
    ```
 5. Reinicie e confira em `/health`: `"google_wallet_ready": true`.
+   O sistema valida o arquivo de verdade (JSON, `client_email`,
+   `private_key` carregável); se algo estiver errado,
+   `google_wallet_ready` vem `false` e `google_wallet_reason` diz o
+   motivo seguro (ex.: `arquivo_invalido`, `sem_private_key`,
+   `chave_invalida`) sem expor a chave. Nesse caso, reenvie o arquivo
+   JSON original baixado do Google Cloud, sem editar o conteúdo.
    Teste com um Android real pelo botão **Salvar no Google Wallet**.
 
 ## Segurança das credenciais

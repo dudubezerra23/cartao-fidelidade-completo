@@ -196,7 +196,10 @@ plataformas, que só o dono do negócio pode criar:
   Pass Type ID. Gere a chave/CSR com
   `python -m scripts.gerar_csr_apple "Sua Empresa"`.
 - **Google Wallet:** conta de emissor no Google Pay & Wallet Console
-  + chave JSON da conta de serviço.
+  + chave JSON da conta de serviço. O `/health` só diz
+  `google_wallet_ready: true` quando o arquivo é JSON válido com
+  `client_email` e chave carregável; senão `google_wallet_reason`
+  mostra o motivo seguro, sem expor a chave.
 
 Passo a passo completo: [docs/GUIA_APPLE_E_GOOGLE_WALLET.md](docs/GUIA_APPLE_E_GOOGLE_WALLET.md).
 Para o iPhone atualizar o cartão, o sistema precisa estar publicado

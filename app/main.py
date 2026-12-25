@@ -5,6 +5,7 @@ import calendar
 import hashlib
 import html as html_lib
 import io
+import logging
 import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -17,7 +18,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import create_engine, delete, func, select
 from sqlalchemy.orm import Session, sessionmaker
 
-from .config import Settings
+from .config import GoogleWalletConfigError, Settings
 from .crypto import blind_index, configure_crypto
 from .models import (AdminAlert, AuditLog, Base, Business, Customer,
                      CustomerEditRequest, PassDevice, PointEvent, User)
@@ -28,6 +29,7 @@ from .security import (create_token, decode_token, hash_password,
 from .wallet import build_pkpass, google_save_url, progress_text
 
 STATIC_DIR = Path(__file__).parent / "static"
+logger = logging.getLogger(__name__)
 
 
 class LoginIn(BaseModel):
@@ -727,10 +729,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/health")
     def health(db: Session = Depends(get_db)):
+        google_ready, google_reason = settings.google_wallet_status()
         return {"status": "ok",
                 "database": str(settings.sqlite_path() or "externo"),
                 "apple_wallet_ready": settings.apple_wallet_ready,
-                "google_wallet_ready": settings.google_wallet_ready,
+                "google_wallet_ready": google_ready,
+                # Motivo seguro quando não está pronto (sem segredo):
+                # emissor_nao_configurado, arquivo_nao_configurado,
+                # arquivo_nao_encontrado, arquivo_ilegivel,
+                # arquivo_invalido, sem_client_email, sem_private_key
+                # ou chave_invalida. None quando pronto.
+                "google_wallet_reason": google_reason,
                 "counts": {
                     "businesses": db.scalar(select(func.count(Business.id))),
                     "customers": db.scalar(select(func.count(Customer.id))),
@@ -1282,13 +1291,28 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def google_pass(card_code: str, request: Request,
                     db: Session = Depends(get_db)):
         customer = customer_or_404(db, card_code)
-        if not settings.google_wallet_ready:
-            raise HTTPException(
-                503, "Google Wallet ainda não configurada: falta a conta "
-                     "de emissor (veja docs/GUIA_APPLE_E_GOOGLE_WALLET.md)")
         business = db.get(Business, customer.business_id)
-        return {"save_url": google_save_url(settings, business, customer,
-                                            base_url(request))}
+        try:
+            return {"save_url": google_save_url(
+                settings, business, customer, base_url(request))}
+        except GoogleWalletConfigError as exc:
+            # Configuração incompleta/inválida: avisa sem 500 cru e
+            # registra só o motivo seguro, sem chave nem dado pessoal.
+            logger.warning(
+                "Google Wallet não pronta para a loja %s: %s",
+                business.slug if business else "?", exc.reason)
+            raise HTTPException(
+                503, "A Google Wallet desta loja ainda está em "
+                     "ativação. Seu cartão e seus pontos já estão "
+                     "salvos aqui; tente de novo mais tarde.") from None
+        except Exception:
+            logger.exception(
+                "Erro inesperado ao gerar o link da Google Wallet "
+                "para a loja %s", business.slug if business else "?")
+            raise HTTPException(
+                503, "Não consegui gerar o cartão da Google Wallet "
+                     "agora. Seu cartão e seus pontos já estão "
+                     "salvos aqui; tente de novo mais tarde.") from None
 
     # ---------- operação da loja: pontos e resgate ----------
     def apply_points(db, user, customer, delta, kind, detail=None):

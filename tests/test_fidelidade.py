@@ -166,7 +166,8 @@ def test_apple_pkpass_signed_with_location_and_points(tmp_path):
     assert latest_json["storeCard"]["headerFields"][0]["value"] == "9/10"
 
 
-def test_google_wallet_save_url(tmp_path):
+def _fake_google_service_account():
+    """Conta de serviço falsa local (nunca a chave real do dono)."""
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     service_account = {
         "client_email": "wallet@exemplo.iam.gserviceaccount.com",
@@ -175,6 +176,15 @@ def test_google_wallet_save_url(tmp_path):
             serialization.PrivateFormat.PKCS8,
             serialization.NoEncryption()).decode(),
     }
+    return key, service_account
+
+
+def test_google_wallet_save_url(tmp_path):
+    import time
+
+    import jwt as pyjwt
+
+    key, service_account = _fake_google_service_account()
     sa_path = tmp_path / "google.json"
     sa_path.write_text(json.dumps(service_account))
     settings = make_settings(tmp_path, google_issuer_id="3388000000000000000",
@@ -182,10 +192,98 @@ def test_google_wallet_save_url(tmp_path):
     client = TestClient(create_app(settings))
     card = signup(client)
     code = card["customer"]["card_code"]
+    assert card["google_wallet_ready"] is True
+    health = client.get("/health").json()
+    assert health["google_wallet_ready"] is True
+    assert health["google_wallet_reason"] is None
     response = client.get(f"/api/cards/{code}/google")
+    assert response.status_code == 200
+    save_url = response.json()["save_url"]
+    assert save_url.startswith("https://pay.google.com/gp/v/save/")
+    # O JWT decodifica, a assinatura confere com a chave pública e os
+    # claims são os que o Google espera, com iat no horário atual.
+    token = save_url.rsplit("/", 1)[-1]
+    claims = pyjwt.decode(token, key.public_key(), algorithms=["RS256"],
+                          audience="google")
+    assert claims["iss"] == "wallet@exemplo.iam.gserviceaccount.com"
+    assert claims["aud"] == "google"
+    assert claims["typ"] == "savetowallet"
+    assert abs(claims["iat"] - int(time.time())) < 120
+    loyalty_class = claims["payload"]["loyaltyClasses"][0]
+    assert loyalty_class["id"] == "3388000000000000000.acai-do-cais-fidelidade"
+    loyalty_object = claims["payload"]["loyaltyObjects"][0]
+    assert loyalty_object["id"] == f"3388000000000000000.{code}"
+    assert loyalty_object["classId"] == loyalty_class["id"]
+    assert loyalty_object["accountName"] == "Ana Souza"
+
+
+def test_google_wallet_arquivo_com_bom_e_barra_n_literal(tmp_path):
+    # Arquivo secreto salvo com BOM e private_key com \n literais
+    # (como acontece ao copiar de alguns lugares) tem que funcionar.
+    _, service_account = _fake_google_service_account()
+    service_account["private_key"] = service_account["private_key"].replace(
+        "\n", "\\n")
+    sa_path = tmp_path / "google.json"
+    sa_path.write_bytes(b"\xef\xbb\xbf" + json.dumps(
+        service_account).encode())
+    settings = make_settings(tmp_path, google_issuer_id="3388000000000000000",
+                             google_service_account_path=str(sa_path))
+    client = TestClient(create_app(settings))
+    card = signup(client)
+    assert card["google_wallet_ready"] is True
+    response = client.get(f"/api/cards/{card['customer']['card_code']}/google")
     assert response.status_code == 200
     assert response.json()["save_url"].startswith(
         "https://pay.google.com/gp/v/save/")
+
+
+def test_google_wallet_arquivo_invalido_sem_500(tmp_path):
+    # Arquivo existe mas o conteúdo não é o JSON da conta de serviço:
+    # nada de 500 cru; health mostra não-pronto com motivo seguro e o
+    # endpoint explica em pt-BR.
+    sa_path = tmp_path / "google.json"
+    sa_path.write_text("isto nao e o json da conta de servico")
+    settings = make_settings(tmp_path, google_issuer_id="3388000000000000000",
+                             google_service_account_path=str(sa_path))
+    client = TestClient(create_app(settings), raise_server_exceptions=False)
+    card = signup(client)
+    assert card["google_wallet_ready"] is False
+    health = client.get("/health").json()
+    assert health["google_wallet_ready"] is False
+    assert health["google_wallet_reason"] == "arquivo_invalido"
+    response = client.get(f"/api/cards/{card['customer']['card_code']}/google")
+    assert response.status_code == 503
+    assert "Google Wallet" in response.json()["detail"]
+    assert "ativação" in response.json()["detail"]
+
+
+def test_google_wallet_sem_campos_ou_chave_quebrada(tmp_path):
+    casos = [
+        ({"private_key": "x"}, "sem_client_email"),
+        ({"client_email": "wallet@exemplo.iam.gserviceaccount.com"},
+         "sem_private_key"),
+        ({"client_email": "wallet@exemplo.iam.gserviceaccount.com",
+          "private_key": "-----BEGIN PRIVATE KEY-----\nquebrada\n"
+                         "-----END PRIVATE KEY-----\n"},
+         "chave_invalida"),
+    ]
+    for indice, (conteudo, motivo) in enumerate(casos):
+        pasta = tmp_path / f"caso{indice}"
+        pasta.mkdir()
+        sa_path = pasta / "google.json"
+        sa_path.write_text(json.dumps(conteudo))
+        settings = make_settings(
+            pasta, google_issuer_id="3388000000000000000",
+            google_service_account_path=str(sa_path))
+        client = TestClient(create_app(settings),
+                            raise_server_exceptions=False)
+        health = client.get("/health").json()
+        assert health["google_wallet_ready"] is False
+        assert health["google_wallet_reason"] == motivo
+        card = signup(client)
+        response = client.get(
+            f"/api/cards/{card['customer']['card_code']}/google")
+        assert response.status_code == 503
 
 
 def test_wallet_buttons_present_and_honest_without_certificates(client):
