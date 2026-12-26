@@ -25,8 +25,11 @@ from sqlalchemy.orm import Session, sessionmaker
 from .config import GoogleWalletConfigError, Settings
 from .crypto import (blind_index, configure_crypto, normalize_name,
                      normalize_phone)
+from .geocoding import (GeocodeNotFound, GeocodeUnavailable,
+                        geocode_address, normalize_address)
 from .models import (AdminAlert, AuditLog, Base, Business, Customer,
-                     CustomerEditRequest, PassDevice, PointEvent, User)
+                     CustomerEditRequest, GeocodeCache, PassDevice,
+                     PointEvent, User)
 from .push import notify_devices
 from .security import (create_token, decode_token, hash_password,
                        hash_token, new_auth_token, new_card_code,
@@ -91,8 +94,6 @@ class BusinessIn(BaseModel):
     background_color: str = "#14532d"
     foreground_color: str = "#ffffff"
     label_color: str = "#bbf7d0"
-    latitude: float | None = None
-    longitude: float | None = None
     relevant_text: str = "Você tem pontos aqui! Passe para aproveitar."
     logo_text: str | None = None
     strip_symbol: str = "★"
@@ -120,6 +121,17 @@ class LogoIn(BaseModel):
     # Vai em JSON para não depender de upload multipart no navegador
     # do celular; o servidor valida formato/tamanho e re-codifica.
     image_base64: str
+
+
+class LocationIn(BaseModel):
+    # Localização da loja SÓ pelo endereço completo: o servidor
+    # converte em coordenadas para o aviso de proximidade da
+    # Carteira. Endereço vazio limpa a localização.
+    address: str = Field(default="", max_length=300)
+    max_distance_m: int = Field(default=200, ge=10, le=5000)
+    relevant_text: str = Field(
+        default="Você tem pontos aqui! Passe para aproveitar.",
+        max_length=200)
 
 
 class DeleteBusinessIn(BaseModel):
@@ -561,7 +573,7 @@ def apply_logo_palette(business: Business, image_bytes: bytes) -> bool:
 # Versão do aviso de privacidade/termos mostrada no cadastro. Se o
 # texto mudar, troque a versão: o aceite de cada cliente guarda qual
 # versão ele aceitou e quando.
-TERMS_VERSION = "2026-12-25-v4"
+TERMS_VERSION = "2026-12-26-v5"
 
 
 def terms_text(business_name: str, inactivity_months: int = 3) -> str:
@@ -605,7 +617,13 @@ def terms_text(business_name: str, inactivity_months: int = 3) -> str:
         "gravada, não é enviada para o servidor e a câmera é "
         "desligada assim que o código é lido ou a tela é fechada. "
         "Se preferir, a loja pode digitar o código do cartão em vez "
-        "de usar a câmera.\n\n"
+        "de usar a câmera.\n"
+        "9. Aviso ao passar perto da loja: se você salvar o cartão "
+        "na Carteira do celular, o próprio aparelho pode mostrar o "
+        "cartão na tela quando você estiver perto do endereço da "
+        "loja. Quem percebe a proximidade é a Carteira do seu "
+        "celular; a loja e este sistema não coletam nem acompanham "
+        "a sua localização.\n\n"
         "Ao marcar a caixa de aceite e criar o cartão, você confirma que "
         "leu este aviso e concorda com o uso dos seus dados como descrito "
         "acima.")
@@ -766,7 +784,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                  # Validade por loja (aditiva): lojas
                                  # existentes começam com 3 meses.
                                  ("inactivity_months",
-                                  "INTEGER DEFAULT 3")]:
+                                  "INTEGER DEFAULT 3"),
+                                 # Endereço da loja (aditiva): lojas
+                                 # antigas podem ter só coordenadas.
+                                 ("address", "VARCHAR(300)"),
+                                 ("address_display",
+                                  "VARCHAR(500)")]:
                 if _name not in _existing:
                     _conn.execute(_text(
                         f"ALTER TABLE businesses ADD COLUMN {_name} {_type}"))
@@ -1346,7 +1369,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "welcome_points": b.welcome_points,
                 "inactivity_months": business_inactivity_months(b),
                 "background_color": b.background_color,
-                "latitude": b.latitude, "longitude": b.longitude,
+                # Localização para a tela: só o endereço. As
+                # coordenadas são internas (Carteira) e nunca vão
+                # como campo editável para o painel.
+                "address": b.address or "",
+                "address_display": b.address_display or "",
+                "has_location": b.latitude is not None
+                and b.longitude is not None,
                 "relevant_text": b.relevant_text,
                 "foreground_color": b.foreground_color,
                 "label_color": b.label_color,
@@ -1579,6 +1608,91 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # atualiza classe e progresso de todos no Google Wallet.
         schedule_google_business_sync(db, business, request)
         return {"id": business.id, "slug": business.slug, "name": business.name}
+
+    @app.put("/api/businesses/{business_id}/location")
+    def set_business_location(business_id: int, data: LocationIn,
+                              request: Request,
+                              db: Session = Depends(get_db),
+                              admin: User = Depends(require_admin)):
+        """Localização da loja só pelo endereço completo.
+
+        O ADM digita rua, número, bairro, cidade, UF e CEP se
+        tiver; o servidor geocodifica (Nominatim/OpenStreetMap,
+        com cache no banco) e guarda as coordenadas por baixo,
+        para o aviso de proximidade da Carteira. Só o ADM da
+        própria loja (ADM geral só na vinculada); caixa leva 403.
+        Endereço não encontrado ou busca fora do ar NÃO apaga a
+        localização anterior: erro claro em pt-BR e nada muda.
+        Endereço vazio limpa a localização."""
+        business = db.get(Business, business_id)
+        if business is None:
+            raise HTTPException(404, "loja não encontrada")
+        ensure_business_access(admin, business.id)
+        address = " ".join((data.address or "").split())
+        if not address:
+            business.address = None
+            business.address_display = None
+            business.latitude = None
+            business.longitude = None
+            business.max_distance_m = data.max_distance_m
+            business.relevant_text = data.relevant_text
+            audit(db, admin.username, "limpar_localizacao_loja",
+                  business.name)
+            db.commit()
+            schedule_google_business_sync(db, business, request)
+            return {**business_payload(business),
+                    "message": "Localização removida. O cartão não "
+                               "vai mais aparecer ao passar perto."}
+        if len(address) < 10:
+            raise HTTPException(
+                422, "endereço muito curto: informe rua, número, "
+                     "bairro, cidade e UF (e o CEP, se tiver)")
+        # Cache no banco: mesmo endereço não é buscado de novo.
+        cache_key = hashlib.sha256(
+            normalize_address(address).encode()).hexdigest()
+        cached = db.scalar(select(GeocodeCache).where(
+            GeocodeCache.address_hash == cache_key))
+        if cached is not None:
+            found = {"latitude": cached.latitude,
+                     "longitude": cached.longitude,
+                     "display_name": cached.display_name}
+        else:
+            try:
+                found = geocode_address(
+                    address, base_url=settings.geocoder_base_url,
+                    user_agent=settings.geocoder_agent())
+            except GeocodeNotFound:
+                raise HTTPException(
+                    422, "não encontrei esse endereço. Confira e "
+                         "tente com o endereço mais completo: rua, "
+                         "número, bairro, cidade, UF e CEP. A "
+                         "localização anterior foi mantida.") from None
+            except GeocodeUnavailable:
+                raise HTTPException(
+                    502, "a busca de endereço está indisponível "
+                         "agora. Tente de novo em alguns minutos; "
+                         "a localização anterior foi mantida.") from None
+            db.add(GeocodeCache(
+                address_hash=cache_key,
+                latitude=found["latitude"],
+                longitude=found["longitude"],
+                display_name=found["display_name"][:500]))
+        business.address = address
+        business.address_display = found["display_name"][:500]
+        business.latitude = found["latitude"]
+        business.longitude = found["longitude"]
+        business.max_distance_m = data.max_distance_m
+        business.relevant_text = data.relevant_text
+        audit(db, admin.username, "editar_localizacao_loja",
+              business.name)
+        db.commit()
+        # Localização nova muda o cartão salvo na Carteira.
+        schedule_google_business_sync(db, business, request)
+        return {**business_payload(business),
+                "message": "Localização salva. 📍 Endereço "
+                           f"reconhecido: {business.address_display}. "
+                           "Confira se é o lugar certo; o cartão vai "
+                           "aparecer quando o cliente passar perto."}
 
     # ---------- logomarca da loja (no lugar da estrela) ----------
     @app.put("/api/businesses/{business_id}/logo")

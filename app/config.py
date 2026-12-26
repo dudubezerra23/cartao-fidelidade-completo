@@ -160,6 +160,25 @@ class Settings:
     ).strip().rstrip("/"))
     google_oauth_token_url: str = field(default_factory=lambda: os.getenv(
         "GOOGLE_OAUTH_TOKEN_URL", "").strip())
+    # ---- Geocodificação do endereço da loja (localização)
+    # Fonte gratuita e sem chave: Nominatim (OpenStreetMap). O
+    # ADM digita só o endereço; as coordenadas são internas.
+    # GEOCODER_BASE_URL só troca em teste (mock local) ou se um
+    # dia houver instância própria/provedor pago.
+    geocoder_base_url: str = field(default_factory=lambda: os.getenv(
+        "GEOCODER_BASE_URL", "https://nominatim.openstreetmap.org"
+    ).strip().rstrip("/"))
+    geocoder_user_agent: str = field(default_factory=lambda: os.getenv(
+        "GEOCODER_USER_AGENT", "").strip())
+
+    def geocoder_agent(self) -> str:
+        """User-Agent identificado que a política do Nominatim
+        pede: nome do sistema + endereço público dele."""
+        if self.geocoder_user_agent:
+            return self.geocoder_user_agent
+        suffix = f" ({self.public_base_url})" if self.public_base_url else ""
+        return f"cartao-fidelidade-wallet/1.0{suffix}"
+
     # Atualização do cartão salvo roda em thread separada para não
     # travar a venda no caixa. O modo inline existe só para testes.
     google_wallet_update_inline: bool = field(

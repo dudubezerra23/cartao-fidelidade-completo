@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Cartão Fidelidade — Painel da Loja</title><link rel="icon" type="image/svg+xml" href="/static/favicon.svg?v=2026-12-25-icone-aba"><link rel="apple-touch-icon" href="/static/favicon.png?v=2026-12-25-icone-aba">
-<link rel="stylesheet" href="/static/app.css?v=2026-12-25-login-cliente">
+<link rel="stylesheet" href="/static/app.css?v=2026-12-26-localizacao-endereco">
 </head>
 <body>
 <div class="shell">
@@ -186,18 +186,15 @@
 
 <section class="card hidden" id="locationCard">
   <h2>📍 Localização da loja <small>(editável somente para você, ADM)</small></h2>
-  <p class="sub">É esta localização que faz o cartão aparecer na tela do cliente quando ele estiver perto da loja. Organize quando quiser — pode deixar em branco por enquanto.</p>
+  <p class="sub">É esta localização que faz o cartão aparecer na tela do cliente quando ele estiver perto da loja. É só digitar o endereço completo da loja — rua, número, bairro, cidade, UF e CEP se tiver. Pode deixar em branco por enquanto.</p>
+  <p class="sub" id="locationStatus"></p>
   <form id="locationForm" style="margin-top:12px">
-    <label>Latitude<input name="latitude" type="number" step="any" placeholder="-12.9777"></label>
-    <label>Longitude<input name="longitude" type="number" step="any" placeholder="-38.5016"></label>
+    <label class="grow">Endereço completo da loja<input name="address" placeholder="Ex.: Rua das Flores, 123, Centro, Salvador - BA, 40000-000" autocomplete="street-address"></label>
     <label>Raio de aviso (metros)<input name="max_distance_m" type="number" min="10" max="5000"></label>
     <label class="grow">Texto ao passar perto<input name="relevant_text" placeholder="Você tem pontos aqui!"></label>
     <button class="primary">Salvar localização</button>
   </form>
-  <div class="btn-row" style="margin-top:12px">
-    <button id="geoBtn">📍 Usar minha localização atual</button>
-    <small>Use estando na loja, para o cartão aparecer na hora certa.</small>
-  </div>
+  <p class="msg" id="locationMsg"></p>
 </section>
 <section class="card" id="passwordCard">
   <h2>🔑 Trocar minha senha</h2>
@@ -212,7 +209,7 @@
 <p class="footer-note">🔒 Nome e telefone dos clientes ficam criptografados no banco.</p>
 </div>
 
-<script src="/static/app.js?v=2026-12-25-login-cliente"></script>
+<script src="/static/app.js?v=2026-12-26-localizacao-endereco"></script>
 <script src="/static/jsQR.js?v=2026-12-25-icone-aba"></script>
 <script>
 let me=null,business=null,customers=[];
@@ -231,6 +228,15 @@ function renderCustomers(q=""){
       ${me&&(me.role==="admin"||me.role==="superadmin")?`<button data-action="toggle-card" data-code="${esc(c.card_code)}" data-active="${c.card_active===false?"1":"0"}">${c.card_active===false?"▶️ Reativar cartão":"⏸ Desativar cartão"}</button>`:""}
       ${c.pending_edit_request?'<span class="ok">⏳ aguardando autorização do cliente</span>':""}
     </div></td></tr>`).join("")||'<tr><td colspan="7" class="center">Nenhum cliente ainda. Mostre o QR do caixa!</td></tr>';
+}
+function renderLocationStatus(){
+  const el=$("#locationStatus");if(!el||!business)return;
+  if(business.address_display)
+    el.textContent="📍 Localização atual reconhecida: "+business.address_display;
+  else if(business.has_location)
+    el.textContent="📍 Localização já configurada. Para trocar, digite o endereço completo e salve.";
+  else
+    el.textContent="Nenhuma localização configurada ainda.";
 }
 async function refresh(){
   try{
@@ -256,7 +262,7 @@ async function refresh(){
       $("#designForm").theme_primary.value=theme.primary||"#1d7a4f";
       $("#designForm").theme_background.value=theme.background||"#f6f2e9";
       renderThemeStatus();
-      fill("#locationForm",["latitude","longitude","max_distance_m","relevant_text"]);
+      fill("#locationForm",["address","max_distance_m","relevant_text"]);renderLocationStatus();
       updateDesignPreview();renderLogo();
     }
     if(!business)renderLogo();
@@ -491,7 +497,6 @@ function currentBusinessBody(){
     goal_points:business.goal_points,points_per_purchase:business.points_per_purchase,
     welcome_points:business.welcome_points,inactivity_months:business.inactivity_months||3,background_color:business.background_color,
     foreground_color:business.foreground_color,label_color:business.label_color,
-    latitude:business.latitude,longitude:business.longitude,
     relevant_text:business.relevant_text,logo_text:business.logo_text,
     strip_symbol:business.strip_symbol||"★",max_distance_m:business.max_distance_m||200};
 }
@@ -776,16 +781,18 @@ $("#designForm").addEventListener("submit",async ev=>{ev.preventDefault();
   catch(e){showMsg(e.message,false)}});
 $("#locationForm").addEventListener("submit",async ev=>{ev.preventDefault();
   const body=Object.fromEntries(new FormData(ev.target));
-  for(const k of ["latitude","longitude"])body[k]=body[k]===""?null:Number(body[k]);
+  body.address=(body.address||"").trim();
   body.max_distance_m=Number(body.max_distance_m||200);
-  try{await saveBusiness(body,"Localização salva. 📍 O cartão vai aparecer perto da loja.")}
-  catch(e){showMsg(e.message,false)}});
-$("#geoBtn").addEventListener("click",()=>{
-  navigator.geolocation?.getCurrentPosition(p=>{
-    $("#locationForm").latitude.value=p.coords.latitude.toFixed(6);
-    $("#locationForm").longitude.value=p.coords.longitude.toFixed(6);
-    toast("Localização preenchida. Agora salve. 📍");
-  },()=>showMsg("Não consegui pegar a localização.",false))});
+  const msg=$("#locationMsg");
+  try{
+    const r=await api(`/api/businesses/${business.id}/location`,
+      {method:"PUT",body:JSON.stringify(body)});
+    msg.textContent=r.message||"Localização salva. 📍";
+    msg.className="msg ok";showMsg(msg.textContent);refresh();
+  }catch(e){
+    msg.textContent=e.message;msg.className="msg bad";
+    showMsg(e.message,false);
+  }});
 $("#printQrBtn").addEventListener("click",()=>window.print());
 $("#copyUrlBtn").addEventListener("click",async()=>{
   try{await navigator.clipboard.writeText($("#registerUrl").textContent);toast("Link copiado. 📋")}

@@ -59,6 +59,16 @@ class Business(Base):
     background_color: Mapped[str] = mapped_column(String(20), default="#14532d")
     foreground_color: Mapped[str] = mapped_column(String(20), default="#ffffff")
     label_color: Mapped[str] = mapped_column(String(20), default="#bbf7d0")
+    # Localização da loja para o aviso de proximidade. O ADM
+    # digita só o ENDEREÇO no painel; latitude/longitude são
+    # detalhe interno, geradas pela geocodificação do endereço
+    # (app/geocoding.py) e usadas pela Carteira. Lojas antigas
+    # podem ter só coordenadas, sem endereço salvo.
+    address: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    # Endereço como o buscador reconheceu, para o ADM conferir
+    # se achou o lugar certo.
+    address_display: Mapped[str | None] = mapped_column(
+        String(500), nullable=True)
     latitude: Mapped[float | None] = mapped_column(Float, nullable=True)
     longitude: Mapped[float | None] = mapped_column(Float, nullable=True)
     relevant_text: Mapped[str] = mapped_column(
@@ -248,3 +258,20 @@ def _fill_hashes(mapper, connection, target) -> None:
 for _model in (User, Customer):
     event.listen(_model, "before_insert", _fill_hashes)
     event.listen(_model, "before_update", _fill_hashes)
+
+
+class GeocodeCache(Base):
+    """Cache de geocodificação: endereço normalizado -> coordenadas.
+
+    Evita buscar o mesmo endereço de novo no Nominatim (política
+    de uso da fonte gratuita) e guarda o endereço reconhecido.
+    """
+    __tablename__ = "geocode_cache"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    address_hash: Mapped[str] = mapped_column(
+        String(64), unique=True, index=True)
+    latitude: Mapped[float] = mapped_column(Float)
+    longitude: Mapped[float] = mapped_column(Float)
+    display_name: Mapped[str] = mapped_column(String(500), default="")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow)

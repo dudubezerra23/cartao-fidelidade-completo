@@ -279,8 +279,10 @@ def test_google_wallet_program_logo_da_loja_e_localizacao(tmp_path):
     assert updated["theme_source"] == "logomarca"
     assert loyalty_class["hexBackgroundColor"] == \
         updated["background_color"] != "#7c2d12"
+    # Coordenadas internas da loja (demo) vão para a Carteira,
+    # mesmo sem campo de latitude/longitude na tela.
     assert loyalty_class["merchantLocations"] == [
-        {"latitude": -12.97, "longitude": -38.50}]
+        {"latitude": -12.9777, "longitude": -38.5016}]
     assert "locations" not in loyalty_class
     # A imagem do programLogo é pública, sem login.
     path = logo_uri.removeprefix("https://fidelidade.exemplo.com")
@@ -1177,7 +1179,7 @@ def test_aviso_expiracao_no_cadastro_cartao_e_termos(client):
     assert "3 meses sem comprar" in public["inactivity_notice"]
     assert "excluídos" in public["inactivity_notice"]
     assert "3 meses sem comprar/pontuar" in public["terms_text"]
-    assert public["terms_version"] == "2026-12-25-v4"
+    assert public["terms_version"] == "2026-12-26-v5"
     # Faixa visível na página de cadastro, sem travar o formulário.
     page = client.get("/loja/acai-do-cais").text
     assert "Validade do cartão" in page
@@ -1358,7 +1360,7 @@ def test_logomarca_recusa_formato_invalido_e_grande_demais(client):
 
 def test_termos_v4_com_clausula_da_camera_e_validade_da_loja(client):
     public = client.get("/api/public/businesses/acai-do-cais").json()
-    assert public["terms_version"] == "2026-12-25-v4"
+    assert public["terms_version"] == "2026-12-26-v5"
     terms = public["terms_text"]
     # Regra dos 3 meses continua, e entra a cláusula da câmera.
     assert "3 meses sem comprar/pontuar" in terms
@@ -1370,7 +1372,7 @@ def test_termos_v4_com_clausula_da_camera_e_validade_da_loja(client):
     card = signup(client)
     admin = login(client)
     customers = client.get("/api/customers", headers=admin).json()
-    assert customers[0]["terms_version"] == "2026-12-25-v4"
+    assert customers[0]["terms_version"] == "2026-12-26-v5"
     assert card["customer"]["card_code"] == customers[0]["card_code"]
 
 
@@ -2223,7 +2225,7 @@ def _patch_business(client, headers, business_id, **patch):
     body = {k: mine[k] for k in (
         "name", "reward_label", "goal_points", "points_per_purchase",
         "welcome_points", "inactivity_months", "background_color",
-        "foreground_color", "label_color", "latitude", "longitude",
+        "foreground_color", "label_color",
         "relevant_text", "logo_text", "strip_symbol", "max_distance_m")}
     body.update(patch)
     response = client.patch(f"/api/businesses/{business_id}",
@@ -2541,3 +2543,212 @@ def test_pontos_e_qr_centralizados_na_tela_do_cliente(client):
     assert 'class="card center"' in page  # seção do QR centralizada
     assert 'id="customerQr"' in page
     assert 'class="stamps" id="stamps"' in page
+
+
+def test_localizacao_so_por_endereco_com_geocodificacao(
+        client, tmp_path, monkeypatch):
+    import app.main as main_module
+    from app.geocoding import GeocodeNotFound, GeocodeUnavailable
+
+    chamadas = []
+
+    def fake_geocode(address, *, base_url, user_agent):
+        chamadas.append(address)
+        assert "cartao-fidelidade" in user_agent
+        if "Inexistente" in address:
+            raise GeocodeNotFound(address)
+        if "Fora do Ar" in address:
+            raise GeocodeUnavailable("mock")
+        return {"latitude": -12.9711, "longitude": -38.5108,
+                "display_name": "Rua das Flores, 123, Centro, "
+                                "Salvador, Bahia, Brasil"}
+
+    monkeypatch.setattr(main_module, "geocode_address", fake_geocode)
+    admin = login(client)
+    business = client.get("/api/businesses", headers=admin).json()[0]
+    # Loja de demonstração já tinha coordenadas antigas, sem
+    # endereço: continua com localização e a tela indica isso,
+    # sem expor latitude/longitude como campo.
+    assert business["has_location"] is True
+    assert business["address"] == ""
+    assert "latitude" not in business
+    assert "longitude" not in business
+    page = client.get("/admin").text
+    assert "Endereço completo da loja" in page
+    assert 'name="latitude"' not in page
+    assert 'name="longitude"' not in page
+    assert "Localização já configurada" in page
+
+    # Salvar só o endereço gera coordenadas por baixo e confirma
+    # o endereço reconhecido.
+    saved = client.put(
+        f"/api/businesses/{business['id']}/location", headers=admin,
+        json={"address": "Rua das Flores, 123, Centro, "
+                         "Salvador - BA, 40000-000",
+              "max_distance_m": 250,
+              "relevant_text": "Você tem pontos aqui perto!"})
+    assert saved.status_code == 200, saved.text
+    data = saved.json()
+    assert data["has_location"] is True
+    assert data["address_display"].startswith("Rua das Flores, 123")
+    assert "reconhecido" in data["message"]
+    assert "latitude" not in data and "longitude" not in data
+    raw = sqlite3.connect(tmp_path / "fidelidade.db")
+    lat, lon, address = raw.execute(
+        "SELECT latitude, longitude, address FROM businesses "
+        "WHERE id=?", (business["id"],)).fetchone()
+    assert lat == pytest.approx(-12.9711)
+    assert lon == pytest.approx(-38.5108)
+    assert "Rua das Flores" in address
+    # Cache no banco: salvar o mesmo endereço de novo não busca.
+    again = client.put(
+        f"/api/businesses/{business['id']}/location", headers=admin,
+        json={"address": "rua das flores, 123, centro, "
+                         "salvador - ba, 40000-000",
+              "max_distance_m": 250,
+              "relevant_text": "Você tem pontos aqui perto!"})
+    assert again.status_code == 200, again.text
+    assert len(chamadas) == 1
+
+    # Endereço não encontrado: erro claro e anterior mantida.
+    missing = client.put(
+        f"/api/businesses/{business['id']}/location", headers=admin,
+        json={"address": "Rua Inexistente, 9999, Bairro Longe, "
+                         "Salvador - BA",
+              "max_distance_m": 250, "relevant_text": "Oi"})
+    assert missing.status_code == 422
+    assert "não encontrei esse endereço" in missing.json()["detail"]
+    assert "mantida" in missing.json()["detail"]
+    # Busca fora do ar: idem, sem apagar nada.
+    down = client.put(
+        f"/api/businesses/{business['id']}/location", headers=admin,
+        json={"address": "Rua Fora do Ar, 1, Centro, Salvador - BA",
+              "max_distance_m": 250, "relevant_text": "Oi"})
+    assert down.status_code == 502
+    assert "mantida" in down.json()["detail"]
+    lat2, address2 = raw.execute(
+        "SELECT latitude, address FROM businesses WHERE id=?",
+        (business["id"],)).fetchone()
+    assert lat2 == pytest.approx(-12.9711)
+    assert "rua das flores" in address2.lower()
+    raw.close()
+
+    # Proximidade na Carteira usa as coordenadas geradas.
+    from types import SimpleNamespace
+    from app.wallet import google_loyalty_class
+    fake_business = SimpleNamespace(
+        slug="acai-do-cais", name="Açaí do Cais",
+        reward_label="um açaí grátis", goal_points=10,
+        strip_symbol="★", background_color="#14532d",
+        latitude=lat, longitude=lon, logo_image=None,
+        logo_updated_at=None)
+    from app.config import Settings as _Settings
+    klass = google_loyalty_class(
+        _Settings(google_issuer_id="1234567890123456789"),
+        fake_business,
+        SimpleNamespace(card_code="FID-TESTE", name="Ana",
+                        points=1, card_active=True),
+        "https://fidelidade.exemplo.com")
+    assert klass["merchantLocations"][0]["latitude"] == \
+        pytest.approx(-12.9711)
+
+    # Termos com cláusula de proximidade, versão nova.
+    public = client.get("/api/public/businesses/acai-do-cais").json()
+    assert public["terms_version"] == "2026-12-26-v5"
+    assert "perto do endereço da loja" in public["terms_text"]
+    assert "não coletam" in public["terms_text"]
+
+    # Reinicia: endereço e localização persistem.
+    client2 = TestClient(create_app(make_settings(tmp_path)))
+    admin2 = login(client2)
+    mine = client2.get("/api/businesses", headers=admin2).json()[0]
+    assert mine["has_location"] is True
+    assert "Rua das Flores" in mine["address_display"]
+
+
+def test_localizacao_endereco_permissoes_e_isolamento(
+        client, monkeypatch):
+    import app.main as main_module
+    monkeypatch.setattr(
+        main_module, "geocode_address",
+        lambda address, *, base_url, user_agent: {
+            "latitude": -12.9, "longitude": -38.5,
+            "display_name": "Endereço reconhecido, Salvador, BA"})
+    super_admin = login(client)
+    created = create_store(client, super_admin).json()
+    business = client.get(
+        "/api/businesses", headers=super_admin).json()[0]
+    body = {"address": "Av. Oceânica, 100, Barra, Salvador - BA",
+            "max_distance_m": 200, "relevant_text": "Perto!"}
+    # ADM geral não altera localização de loja gerenciada.
+    assert client.put(
+        f"/api/businesses/{created['id']}/location",
+        headers=super_admin, json=body).status_code == 403
+    # ADM da loja altera a dela.
+    store_admin = login(client, "pizzariaze", "pizza12345")
+    ok = client.put(f"/api/businesses/{created['id']}/location",
+                    headers=store_admin, json=body)
+    assert ok.status_code == 200, ok.text
+    assert ok.json()["has_location"] is True
+    # Caixa não altera nem a da própria loja.
+    client.post("/api/users", headers=store_admin, json={
+        "username": "caixapizza", "password": "caixa12345",
+        "role": "caixa"})
+    caixa = login(client, "caixapizza", "caixa12345")
+    assert client.put(
+        f"/api/businesses/{created['id']}/location",
+        headers=caixa, json=body).status_code == 403
+    # ADM de uma loja não altera a localização da outra.
+    assert client.put(
+        f"/api/businesses/{business['id']}/location",
+        headers=store_admin, json=body).status_code == 403
+    # Endereço vazio limpa a localização da própria loja.
+    cleared = client.put(
+        f"/api/businesses/{created['id']}/location",
+        headers=store_admin,
+        json={"address": "", "max_distance_m": 200,
+              "relevant_text": "Perto!"})
+    assert cleared.status_code == 200, cleared.text
+    assert cleared.json()["has_location"] is False
+
+
+def test_geocodificacao_nominatim_formato_e_erros():
+    import httpx
+    from app.geocoding import (GeocodeNotFound, GeocodeUnavailable,
+                               geocode_address, normalize_address)
+
+    seen = {}
+
+    def handler(request):
+        seen["url"] = str(request.url)
+        seen["ua"] = request.headers.get("user-agent", "")
+        if "inexistente" in str(request.url).lower():
+            return httpx.Response(200, json=[])
+        return httpx.Response(200, json=[{
+            "lat": "-12.9711", "lon": "-38.5108",
+            "display_name": "Rua das Flores, Salvador, BA"}])
+
+    found = geocode_address(
+        "Rua das Flores, 123, Salvador - BA",
+        base_url="https://nominatim.exemplo.com",
+        user_agent="cartao-fidelidade-wallet/1.0 (https://exemplo.com)",
+        transport=httpx.MockTransport(handler))
+    assert found["latitude"] == pytest.approx(-12.9711)
+    assert "format=jsonv2" in seen["url"]
+    assert "countrycodes=br" in seen["url"]
+    assert "cartao-fidelidade" in seen["ua"]
+    with pytest.raises(GeocodeNotFound):
+        geocode_address(
+            "Rua Inexistente, Salvador - BA",
+            base_url="https://nominatim.exemplo.com",
+            user_agent="cartao-fidelidade-wallet/1.0",
+            transport=httpx.MockTransport(handler))
+    with pytest.raises(GeocodeUnavailable):
+        geocode_address(
+            "Rua das Flores, Salvador - BA",
+            base_url="https://nominatim.exemplo.com",
+            user_agent="cartao-fidelidade-wallet/1.0",
+            transport=httpx.MockTransport(
+                lambda request: httpx.Response(503, text="fora")))
+    assert normalize_address("  Rua  São José, 10 ") == \
+        "rua sao jose, 10"

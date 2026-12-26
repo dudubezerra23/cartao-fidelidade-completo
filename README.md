@@ -56,7 +56,7 @@ mostrando quantos pontos faltam para o prêmio.
     cadastro ou da última compra/resgate, o que for mais recente)
     tem cadastro e pontos excluídos automaticamente e precisa se
     cadastrar de novo, do zero. A regra é avisada em faixa visível
-    na página de cadastro, está nos termos (versão `2026-12-25-v4`,
+    na página de cadastro, está nos termos (versão `2026-12-26-v5`,
     com o prazo da loja) e a data limite aparece no cartão do
     cliente e na lista de clientes do painel; cada compra renova o
     prazo. Se a loja encurtar o prazo, ninguém é apagado de
@@ -76,7 +76,7 @@ mostrando quantos pontos faltam para o prêmio.
     servidor — e a câmera desliga ao ler, ao fechar ou ao sair da
     tela. Sem permissão ou sem câmera, o painel explica e o código
     pode ser digitado. A cláusula da câmera está no aviso de
-    LGPD/termos (versão `2026-12-25-v4`).
+    LGPD/termos (versão `2026-12-26-v5`).
 
 ## Papéis: ADM geral, ADM da loja e caixa
 
@@ -204,9 +204,19 @@ No painel, **somente a conta ADM (dono)** vê e altera:
   reenviar a logomarca. A seção tem botão **Minimizar/Expandir**
   igual ao da logomarca, com o estado lembrado no aparelho; o item
   **🎨 Design e cores** do menu expande a seção e rola até ela.
-- **📍 Localização da loja** — latitude, longitude, raio de aviso em
-  metros e o texto que aparece quando o cliente está perto. Tem botão
-  "Usar minha localização atual" para preencher estando na loja.
+- **📍 Localização da loja** — só o **endereço completo** (rua,
+  número, bairro, cidade, UF e CEP se tiver), o raio de aviso em
+  metros e o texto que aparece quando o cliente está perto. Nada de
+  latitude/longitude para digitar: o servidor converte o endereço em
+  coordenadas por baixo, com o Nominatim (buscador gratuito do
+  OpenStreetMap, sem chave nem cadastro), guarda o resultado em cache
+  no banco e mostra o endereço reconhecido para conferir se achou o
+  lugar certo. Se não encontrar, avisa em português e mantém a
+  localização anterior. Loja antiga que só tinha coordenadas continua
+  funcionando e pode trocar pelo endereço quando quiser. A cláusula
+  do aviso de proximidade está nos termos (versão `2026-12-26-v5`):
+  quem percebe a proximidade é a Carteira do celular do cliente; o
+  sistema não coleta a localização dele.
 - **⚙️ Regras da fidelidade** — nome, prêmio, meta, pontos por compra
   e de boas-vindas.
 
