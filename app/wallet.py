@@ -61,6 +61,9 @@ def _rgb_string(value: str) -> str:
 
 def progress_text(business: Business, customer: Customer,
                   include_row: bool = True) -> str:
+    if getattr(customer, "card_active", True) is False:
+        return ("⏸ Cartão desativado pela loja. Fale com o "
+                "proprietário da loja para reativar.")
     missing = max(0, business.goal_points - customer.points)
     if missing == 0:
         text = f"Prêmio liberado: {business.reward_label}! 🎉"
@@ -105,6 +108,8 @@ def build_pass_json(settings: Settings, business: Business,
         "labelColor": _rgb_string(business.label_color),
         "webServiceURL": f"{base_url}/apple-wallet",
         "authenticationToken": auth_token,
+        # Cartão desativado pela loja aparece riscado na Carteira.
+        "voided": getattr(customer, "card_active", True) is False,
         "locations": locations,
         "maxDistance": business.max_distance_m or 200,
         "barcodes": [{
@@ -290,7 +295,9 @@ def google_loyalty_object(settings: Settings, business: Business,
     return {
         "id": object_id,
         "classId": class_id,
-        "state": "ACTIVE",
+        # Desativado pela loja: INACTIVE na carteira também.
+        "state": ("ACTIVE" if getattr(customer, "card_active", True)
+                  is not False else "INACTIVE"),
         "accountId": customer.card_code,
         "accountName": customer.name,
         "loyaltyPoints": {

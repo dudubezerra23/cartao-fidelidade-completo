@@ -23,7 +23,8 @@ from sqlalchemy import create_engine, delete, func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from .config import GoogleWalletConfigError, Settings
-from .crypto import blind_index, configure_crypto
+from .crypto import (blind_index, configure_crypto, normalize_name,
+                     normalize_phone)
 from .models import (AdminAlert, AuditLog, Base, Business, Customer,
                      CustomerEditRequest, PassDevice, PointEvent, User)
 from .push import notify_devices
@@ -50,6 +51,10 @@ class BusinessIn(BaseModel):
     goal_points: int = Field(default=10, ge=1)
     points_per_purchase: int = Field(default=1, ge=1)
     welcome_points: int = Field(default=1, ge=0)
+    # Validade sem comprar, em meses, definida por cada loja.
+    # None = não mexer (formulários de design/localização e
+    # clientes antigos não enviam; loja nova nasce com 3).
+    inactivity_months: int | None = Field(default=None, ge=1, le=24)
     background_color: str = "#14532d"
     foreground_color: str = "#ffffff"
     label_color: str = "#bbf7d0"
@@ -465,13 +470,16 @@ def business_theme(business: Business) -> dict | None:
     Paleta salva antes da caixa clara do cartão ganha a superfície
     dela derivada aqui, sem precisar reenviar a logomarca."""
     if not business.theme_palette:
-        return None
+        # Loja nova/sem logomarca: design atual completo, não o
+        # visual primário. A paleta padrão também é gravada na
+        # subida/criação; aqui é a rede de segurança da leitura.
+        return dict(DEFAULT_THEME)
     try:
         palette = json.loads(business.theme_palette)
     except (ValueError, TypeError):
-        return None
+        return dict(DEFAULT_THEME)
     if not isinstance(palette, dict):
-        return None
+        return dict(DEFAULT_THEME)
     if not palette.get("card_surface") or \
             not palette.get("card_surface_text"):
         background = _hex_to_rgb(palette.get("background", ""))
@@ -485,6 +493,22 @@ def business_theme(business: Business) -> dict | None:
                        "card_surface_text": _rgb_to_hex(
                            _ensure_contrast(text, card_surface))}
     return palette
+
+
+# Tema padrão COMPLETO do sistema (design atual): loja nova ou sem
+# logomarca nasce com a paleta inteira — painel, cadastro e cartão
+# com o mesmo visual das lojas com tema, nunca o visual primário
+# cru do CSS. Ao salvar a logomarca, as cores dela substituem.
+DEFAULT_THEME = derive_palette(_hex_to_rgb("#1d7a4f"),
+                               _hex_to_rgb("#f6f2e9"))
+
+
+def ensure_default_theme(business: Business) -> None:
+    """Loja sem paleta ganha o tema padrão completo do sistema."""
+    if not business.theme_palette:
+        business.theme_palette = json.dumps(DEFAULT_THEME)
+        if not business.theme_source:
+            business.theme_source = "padrao"
 
 
 def apply_logo_palette(business: Business, image_bytes: bytes) -> bool:
@@ -504,10 +528,10 @@ def apply_logo_palette(business: Business, image_bytes: bytes) -> bool:
 # Versão do aviso de privacidade/termos mostrada no cadastro. Se o
 # texto mudar, troque a versão: o aceite de cada cliente guarda qual
 # versão ele aceitou e quando.
-TERMS_VERSION = "2026-12-24-v3"
+TERMS_VERSION = "2026-12-25-v4"
 
 
-def terms_text(business_name: str) -> str:
+def terms_text(business_name: str, inactivity_months: int = 3) -> str:
     return (
         f"Aviso de privacidade (LGPD) e termos de responsabilidade — "
         f"{business_name}\n\n"
@@ -531,12 +555,16 @@ def terms_text(business_name: str) -> str:
         "no cadastro — é por eles que a loja identifica seu cartão. "
         "Guarde o link/QR do seu cartão: quem tiver acesso a ele pode ver "
         "seus pontos.\n"
-        "7. Validade por uso: se você ficar 3 meses sem comprar/pontuar "
-        "nesta loja (contados do cadastro ou da última compra/resgate, o "
-        "que for mais recente), seu cadastro e seus pontos são excluídos "
-        "automaticamente. Para voltar a participar, é só se cadastrar de "
-        "novo e começar a juntar pontos do zero. A data limite aparece no "
-        "seu cartão e é renovada a cada compra.\n"
+        f"7. Validade por uso: se você ficar {inactivity_months} "
+        f"{'mês' if inactivity_months == 1 else 'meses'} sem "
+        "comprar/pontuar nesta loja (contados do cadastro ou da última "
+        "compra/resgate, o que for mais recente), seu cadastro e seus "
+        "pontos são excluídos automaticamente. Para voltar a "
+        "participar, é só se cadastrar de novo e começar a juntar "
+        "pontos do zero. A data limite aparece no seu cartão e é "
+        "renovada a cada compra. Se a loja desativar o seu cartão, o "
+        "prazo de validade pausa enquanto ele estiver desativado e "
+        "continua de onde parou quando for reativado.\n"
         "8. Câmera para ler o QR Code: no painel da loja, a equipe "
         "pode usar a câmera do aparelho (celular ou computador) só "
         "para ler o QR Code do seu cartão e lançar seus pontos. A "
@@ -550,22 +578,38 @@ def terms_text(business_name: str) -> str:
         "acima.")
 
 
-# Expiração por inatividade: cliente que ficar 3 meses corridos sem
-# atualizar o cartão perde pontos E cadastro, e precisa se cadastrar
-# de novo. O prazo conta da atividade mais recente entre o cadastro e
-# o último evento de pontos (boas-vindas, compra, resgate ou ajuste).
-# Edição de dados aprovada NÃO renova o prazo: só compra/resgate.
-INACTIVITY_MONTHS = 3
+# Expiração por inatividade: cliente que ficar o prazo da loja
+# (meses corridos, padrão 3, cada loja define o seu) sem atualizar
+# o cartão perde pontos E cadastro, e precisa se cadastrar de
+# novo. O prazo conta da atividade mais recente entre o cadastro e
+# o último evento de pontos (boas-vindas, compra, resgate ou
+# ajuste). Edição de dados aprovada NÃO renova o prazo.
+# Regra da troca de prazo (sem apagar ninguém de surpresa): o
+# cliente guarda o prazo que valia no aceite/última compra
+# (terms_inactivity_months). Se a loja ENCURTAR, o prazo novo só
+# passa a contar da próxima compra dele; se ALONGAR, o prazo
+# maior já vale na hora. Cadastro novo já nasce no prazo atual.
+INACTIVITY_MONTHS = 3  # padrão de loja nova
 # De quanto em quanto tempo o servidor confere quem venceu (além de
 # conferir na subida). No Render gratuito o serviço dorme; ao acordar,
 # a primeira requisição dispara a limpeza se já passou o intervalo.
 INACTIVITY_PURGE_INTERVAL = timedelta(hours=6)
-INACTIVITY_NOTICE = (
-    "⏰ Validade do cartão: se você ficar 3 meses sem comprar/pontuar "
-    "nesta loja, seu cadastro e seus pontos serão excluídos "
-    "automaticamente e você precisará se cadastrar de novo, começando "
-    "do zero. Cada compra renova o prazo — a data limite aparece no "
-    "seu cartão.")
+
+
+def _months_label(months: int) -> str:
+    return f"{months} {'mês' if months == 1 else 'meses'}"
+
+
+def inactivity_notice(months: int) -> str:
+    return (
+        f"⏰ Validade do cartão: se você ficar {_months_label(months)} "
+        "sem comprar/pontuar nesta loja, seu cadastro e seus pontos "
+        "serão excluídos automaticamente e você precisará se "
+        "cadastrar de novo, começando do zero. Cada compra renova o "
+        "prazo — a data limite aparece no seu cartão.")
+
+
+INACTIVITY_NOTICE = inactivity_notice(INACTIVITY_MONTHS)
 
 
 def _as_utc(value: datetime) -> datetime:
@@ -582,6 +626,20 @@ def add_months(value: datetime, months: int) -> datetime:
     return value.replace(year=year, month=month, day=day)
 
 
+def business_inactivity_months(business) -> int:
+    months = getattr(business, "inactivity_months", None) or INACTIVITY_MONTHS
+    return max(1, min(24, int(months)))
+
+
+def effective_inactivity_months(business, customer: Customer) -> int:
+    """Prazo que vale para ESTE cliente agora (regra da troca)."""
+    current = business_inactivity_months(business)
+    accepted = getattr(customer, "terms_inactivity_months", None)
+    if accepted:
+        return max(int(accepted), current)
+    return current
+
+
 def customer_last_activity(db, customer: Customer) -> datetime:
     last_event = db.scalar(select(func.max(PointEvent.created_at)).where(
         PointEvent.customer_id == customer.id))
@@ -591,9 +649,21 @@ def customer_last_activity(db, customer: Customer) -> datetime:
     return max(candidates)
 
 
-def customer_expires_at(db, customer: Customer) -> datetime:
-    return add_months(customer_last_activity(db, customer),
-                      INACTIVITY_MONTHS)
+def customer_expires_at(db, customer: Customer, business=None,
+                        now: datetime | None = None) -> datetime:
+    """Data limite do cliente, com o relógio pausado enquanto o
+    cartão estiver desativado pela loja: o tempo desativado é
+    somado ao prazo, então o restante continua de onde parou ao
+    reativar — e cartão desativado nunca vence na pausa."""
+    if business is None:
+        business = db.get(Business, customer.business_id)
+    months = effective_inactivity_months(business, customer)
+    deadline = add_months(customer_last_activity(db, customer), months)
+    deadline += timedelta(seconds=customer.paused_seconds or 0)
+    if customer.deactivated_at is not None:
+        now = now or datetime.now(timezone.utc)
+        deadline += now - _as_utc(customer.deactivated_at)
+    return deadline
 
 
 def delete_customer(db, customer: Customer) -> None:
@@ -610,18 +680,20 @@ def delete_customer(db, customer: Customer) -> None:
 
 
 def purge_expired_customers(db, now: datetime | None = None) -> int:
-    """Exclui quem passou de 3 meses sem pontuar. Auditoria só com a
+    """Exclui quem passou do prazo da loja sem pontuar (cartão
+    desativado não vence: o relógio dele está pausado). Auditoria só com a
     quantidade, sem nenhum dado pessoal. Retorna quantos saíram."""
     now = now or datetime.now(timezone.utc)
     expired = [c for c in db.scalars(select(Customer)).all()
-               if customer_expires_at(db, c) <= now]
+               if c.card_active is not False
+               and customer_expires_at(db, c, now=now) <= now]
     for customer in expired:
         delete_customer(db, customer)
     if expired:
         db.add(AuditLog(actor="sistema",
                         action="excluir_clientes_inativos",
                         detail=f"{len(expired)} cliente(s) sem pontuar "
-                               f"há {INACTIVITY_MONTHS} meses"))
+                               "dentro do prazo de validade da loja"))
     db.commit()
     return len(expired)
 
@@ -657,7 +729,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                  # dela na subida (abaixo).
                                  ("theme_palette", "TEXT"),
                                  ("theme_source",
-                                  "VARCHAR(20) DEFAULT 'padrao'")]:
+                                  "VARCHAR(20) DEFAULT 'padrao'"),
+                                 # Validade por loja (aditiva): lojas
+                                 # existentes começam com 3 meses.
+                                 ("inactivity_months",
+                                  "INTEGER DEFAULT 3")]:
                 if _name not in _existing:
                     _conn.execute(_text(
                         f"ALTER TABLE businesses ADD COLUMN {_name} {_type}"))
@@ -668,7 +744,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         _existing = {c["name"] for c in _insp.get_columns("customers")}
         with engine.begin() as _conn:
             for _name, _type in [("terms_accepted_at", "TIMESTAMP"),
-                                 ("terms_version", "VARCHAR(40)")]:
+                                 ("terms_version", "VARCHAR(40)"),
+                                 # Nome comparável + cartão
+                                 # desativável com relógio pausado
+                                 # (aditivas, ninguém perde nada).
+                                 ("name_hash", "VARCHAR(64)"),
+                                 ("terms_inactivity_months", "INTEGER"),
+                                 ("card_active",
+                                  "BOOLEAN DEFAULT TRUE"),
+                                 ("deactivated_at", "TIMESTAMP"),
+                                 ("paused_seconds",
+                                  "INTEGER DEFAULT 0")]:
                 if _name not in _existing:
                     _conn.execute(_text(
                         f"ALTER TABLE customers ADD COLUMN {_name} {_type}"))
@@ -778,9 +864,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     business, base64.b64decode(business.logo_image))
             except Exception:
                 pass  # tema nunca pode derrubar a subida
+        # Loja criada antes do tema (ou sem logomarca) ganha o
+        # design atual completo, não o visual primário.
+        for business in db.scalars(select(Business)).all():
+            ensure_default_theme(business)
+        # Clientes antigos: índice de nome/telefone normalizados
+        # para o cadastro reconhecer duplicado em qualquer formato.
+        for customer in db.scalars(select(Customer)).all():
+            name_hash = blind_index(normalize_name(customer.name), "name")
+            phone_hash = blind_index(
+                normalize_phone(customer.phone), "phone")
+            if customer.name_hash != name_hash:
+                customer.name_hash = name_hash
+            if customer.phone_hash != phone_hash:
+                customer.phone_hash = phone_hash
         db.commit()
-        # Timer de inatividade na subida: quem venceu os 3 meses
-        # enquanto o servidor dormia/estava desligado sai agora.
+        # Timer de inatividade na subida: quem venceu o prazo da
+        # loja enquanto o servidor dormia/estava desligado sai agora.
         purge_expired_customers(db)
         app.state.last_inactivity_purge = datetime.now(timezone.utc)
 
@@ -871,14 +971,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             Customer.active.is_(True)))
         if customer is None:
             raise HTTPException(404, "cartão não encontrado")
-        if customer_expires_at(db, customer) <= datetime.now(timezone.utc):
-            # Passou de 3 meses sem pontuar: cadastro e pontos
-            # excluídos; para voltar, cadastra de novo do zero.
+        business = db.get(Business, customer.business_id)
+        if customer.card_active is not False and \
+                customer_expires_at(db, customer, business) \
+                <= datetime.now(timezone.utc):
+            # Passou do prazo da loja sem pontuar: cadastro e
+            # pontos excluídos; para voltar, cadastra do zero.
+            # Cartão desativado não vence: relógio pausado.
             delete_customer(db, customer)
             db.add(AuditLog(actor="sistema",
                             action="excluir_clientes_inativos",
-                            detail="1 cliente(s) sem pontuar há "
-                                   f"{INACTIVITY_MONTHS} meses"))
+                            detail="1 cliente(s) sem pontuar dentro "
+                                   "do prazo de validade da loja"))
             db.commit()
             raise HTTPException(
                 404, "cartão expirado por inatividade: cadastre-se de "
@@ -898,8 +1002,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "customer": {"name": customer.name,
                          "card_code": customer.card_code,
                          "points": customer.points,
-                         "expires_at": _iso(customer_expires_at(db, customer)),
-                         "inactivity_notice": INACTIVITY_NOTICE,
+                         "card_active": customer.card_active is not False,
+                         "deactivated_at": _iso(customer.deactivated_at),
+                         "expires_at": _iso(customer_expires_at(
+                             db, customer, business)),
+                         "inactivity_months": effective_inactivity_months(
+                             business, customer),
+                         "inactivity_notice": inactivity_notice(
+                             effective_inactivity_months(
+                                 business, customer)),
                          "progress": progress_text(business, customer,
                                                include_row=False),
                          "reward_ready": customer.points >= business.goal_points},
@@ -939,7 +1050,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def customer_snapshot(customer: Customer) -> SimpleNamespace:
         return SimpleNamespace(
             card_code=customer.card_code, name=customer.name,
-            points=customer.points)
+            points=customer.points,
+            card_active=customer.card_active is not False)
 
     def schedule_google_customer_sync(business, customer,
                                       request=None) -> None:
@@ -1198,6 +1310,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "reward_label": b.reward_label, "goal_points": b.goal_points,
                 "points_per_purchase": b.points_per_purchase,
                 "welcome_points": b.welcome_points,
+                "inactivity_months": business_inactivity_months(b),
                 "background_color": b.background_color,
                 "latitude": b.latitude, "longitude": b.longitude,
                 "relevant_text": b.relevant_text,
@@ -1232,7 +1345,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             exclude={"theme_primary", "theme_background"})
         if fields.get("active") is None:
             fields["active"] = True
+        if not fields.get("inactivity_months"):
+            fields["inactivity_months"] = INACTIVITY_MONTHS
         business = Business(**{**fields, "slug": slug})
+        ensure_default_theme(business)
         db.add(business)
         audit(db, admin.username, "criar_loja", business.name)
         db.commit()
@@ -1286,7 +1402,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         fields["name"] = name
         if fields.get("active") is None:
             fields["active"] = True
+        if not fields.get("inactivity_months"):
+            fields["inactivity_months"] = INACTIVITY_MONTHS
         business = Business(**{**fields, "slug": slug})
+        # Loja nova já nasce com o design atual completo do painel
+        # e das páginas do cliente, não com o visual primário.
+        ensure_default_theme(business)
         db.add(business)
         db.flush()
         store_admin = User(username=admin_username,
@@ -1391,6 +1512,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                          "theme_background"}).items():
             if field_name == "active" and value is None:
                 continue
+            if field_name == "inactivity_months" and value is None:
+                continue  # formulário sem o campo não reseta o prazo
             setattr(business, field_name, value)
         # Ajuste manual das cores das telas (formulário de design):
         # o ADM escolhe cor principal e fundo; o resto da paleta é
@@ -1464,8 +1587,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         business.logo_image = None
         business.logo_content_type = None
         business.logo_updated_at = datetime.now(timezone.utc)
-        # Sem logomarca, as telas voltam ao tema padrão do sistema.
-        business.theme_palette = None
+        # Sem logomarca, as telas voltam ao tema padrão COMPLETO
+        # do sistema (design atual), não ao visual primário.
+        business.theme_palette = json.dumps(DEFAULT_THEME)
         business.theme_source = "padrao"
         for field_name, value in DEFAULT_CARD_COLORS.items():
             setattr(business, field_name, value)
@@ -1473,7 +1597,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         db.commit()
         schedule_google_business_sync(db, business, request)
         return {"ok": True, "has_logo": False, "logo_url": None,
-                "theme": None, "theme_source": "padrao"}
+                "theme": business_theme(business),
+                "theme_source": "padrao"}
 
     @app.post("/api/businesses/{business_id}/theme/from-logo")
     def theme_from_logo(business_id: int, request: Request,
@@ -1559,10 +1684,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "theme": business_theme(business),
                 "background_color": business.background_color,
                 "foreground_color": business.foreground_color,
-                "inactivity_months": INACTIVITY_MONTHS,
-                "inactivity_notice": INACTIVITY_NOTICE,
+                "inactivity_months": business_inactivity_months(business),
+                "inactivity_notice": inactivity_notice(
+                    business_inactivity_months(business)),
                 "terms_version": TERMS_VERSION,
-                "terms_text": terms_text(business.name)}
+                "terms_text": terms_text(
+                    business.name,
+                    business_inactivity_months(business))}
 
     @app.post("/api/public/businesses/{slug}/signup", status_code=201)
     def signup(slug: str, data: SignupIn, request: Request,
@@ -1574,26 +1702,33 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(
                 422, "para criar o cartão é preciso ler e aceitar o aviso "
                      "de privacidade (LGPD) e os termos de responsabilidade")
-        existing = db.scalar(select(Customer).where(
+        # Cadastro duplicado NAQUELA loja (mesmo telefone OU mesmo
+        # nome, comparados normalizados: telefone sem +55/
+        # parênteses, nome sem acento/caixa/espaço extra): bloqueia
+        # sem revelar dado nenhum do cadastro existente e manda
+        # falar com o proprietário. Em outra loja, o mesmo nome/
+        # telefone cadastra normalmente.
+        phone_hash = blind_index(normalize_phone(data.phone), "phone")
+        name_hash = blind_index(normalize_name(data.name), "name")
+        matches = db.scalars(select(Customer).where(
             Customer.business_id == business.id,
-            Customer.phone_hash == blind_index(data.phone, "phone"),
-            Customer.active.is_(True)))
-        if existing is not None and customer_expires_at(db, existing) \
-                <= datetime.now(timezone.utc):
-            # Venceu os 3 meses sem pontuar: o cadastro antigo é
-            # excluído e este vira um cadastro novo, do zero.
-            delete_customer(db, existing)
-            db.flush()
-            existing = None
-        if existing is not None:
-            # Já tem cartão: devolve o mesmo (não duplica pontos).
-            # Se ele ainda não tinha aceite registrado, registra agora.
-            if existing.terms_accepted_at is None:
-                existing.terms_accepted_at = datetime.now(timezone.utc)
-                existing.terms_version = TERMS_VERSION
-                db.commit()
-            return {**card_payload(db, business, existing, request),
-                    "already_registered": True}
+            Customer.active.is_(True),
+            (Customer.phone_hash == phone_hash)
+            | (Customer.name_hash == name_hash))).all()
+        for existing in matches:
+            if existing.card_active is not False and \
+                    customer_expires_at(db, existing, business) \
+                    <= datetime.now(timezone.utc):
+                # Venceu o prazo sem pontuar: o cadastro antigo é
+                # excluído e este vira um cadastro novo, do zero.
+                delete_customer(db, existing)
+                db.flush()
+                continue
+            raise HTTPException(
+                409, "Não foi possível criar o cadastro porque já "
+                     "existe um cadastro com esse nome ou telefone "
+                     "nesta loja. Fale com o proprietário da loja "
+                     "para recuperar o seu cartão.")
         auth_token = new_auth_token()
         customer = Customer(
             business_id=business.id, name=data.name.strip(),
@@ -1602,7 +1737,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             points=business.welcome_points,
             total_earned=business.welcome_points,
             terms_accepted_at=datetime.now(timezone.utc),
-            terms_version=TERMS_VERSION)
+            terms_version=TERMS_VERSION,
+            terms_inactivity_months=business_inactivity_months(business))
         db.add(customer)
         db.flush()
         # Guarda o token puro só na sessão do cadastro via cookie-like:
@@ -1675,6 +1811,25 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(404, "pedido não encontrado")
         if req.status != "pendente":
             raise HTTPException(409, "este pedido já foi decidido")
+        if data.approve:
+            # Outra pessoa pode ter se cadastrado com o nome/
+            # telefone novo enquanto o pedido esperava: não cria
+            # duplicado na loja nem com aprovação.
+            clash_query = select(Customer).where(
+                Customer.business_id == customer.business_id,
+                Customer.id != customer.id, Customer.active.is_(True))
+            if req.new_phone is not None and db.scalar(
+                    clash_query.where(Customer.phone_hash == blind_index(
+                        normalize_phone(req.new_phone), "phone"))):
+                raise HTTPException(
+                    409, "já existe outro cliente com esse telefone; "
+                         "fale com a loja")
+            if req.new_name is not None and db.scalar(
+                    clash_query.where(Customer.name_hash == blind_index(
+                        normalize_name(req.new_name), "name"))):
+                raise HTTPException(
+                    409, "já existe outro cliente com esse nome; "
+                         "fale com a loja")
         req.decided_at = datetime.now(timezone.utc)
         if data.approve:
             if req.new_name is not None:
@@ -1705,6 +1860,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def apple_pass(card_code: str, request: Request,
                    token: str = "", db: Session = Depends(get_db)):
         customer = customer_or_404(db, card_code)
+        if customer.card_active is False:
+            raise HTTPException(
+                403, "⏸ Seu cartão está desativado pela loja. Fale "
+                     "com o proprietário da loja para reativar.")
         if not settings.apple_wallet_ready:
             raise HTTPException(
                 503, "Apple Wallet ainda não configurada: falta o "
@@ -1724,6 +1883,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def google_pass(card_code: str, request: Request,
                     db: Session = Depends(get_db)):
         customer = customer_or_404(db, card_code)
+        if customer.card_active is False:
+            raise HTTPException(
+                403, "⏸ Seu cartão está desativado pela loja. Fale "
+                     "com o proprietário da loja para reativar.")
         business = db.get(Business, customer.business_id)
         try:
             return {"save_url": google_save_url(
@@ -1754,10 +1917,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         ensure_business_access(user, business.id)
         if not business.active:
             raise HTTPException(403, "esta loja está desativada")
+        if customer.card_active is False:
+            raise HTTPException(
+                403, "este cartão está desativado pela loja e não "
+                     "pontua nem resgata; reative o cartão do cliente "
+                     "no painel para voltar a usar")
         new_balance = customer.points + delta
         if new_balance < 0:
             raise HTTPException(422, "pontos insuficientes para resgatar")
         customer.points = new_balance
+        # Compra/resgate renova o prazo já no prazo atual da loja.
+        customer.terms_inactivity_months = \
+            business_inactivity_months(business)
         if delta > 0:
             customer.total_earned += delta
         else:
@@ -1799,6 +1970,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         customer = customer_or_404(db, data.card_code)
         ensure_business_access(user, customer.business_id)
         business = db.get(Business, customer.business_id)
+        if customer.card_active is False:
+            raise HTTPException(
+                403, "este cartão está desativado pela loja e não "
+                     "pontua nem resgata; reative o cartão do cliente "
+                     "no painel para voltar a usar")
         if customer.points < business.goal_points:
             raise HTTPException(
                 422, f"faltam {business.goal_points - customer.points} "
@@ -1837,9 +2013,61 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "terms_accepted_at": _iso(c.terms_accepted_at),
                 "terms_version": c.terms_version,
                 "pending_edit_request": c.id in pending_edit_ids,
-                "expires_at": _iso(customer_expires_at(db, c)),
+                "card_active": c.card_active is not False,
+                "deactivated_at": _iso(c.deactivated_at),
+                "expires_at": _iso(customer_expires_at(db, c, business)),
                 "updated_at": _iso(c.updated_at)})
         return result
+
+    # ---------- desativar/reativar o cartão de UM cliente ----------
+    @app.patch("/api/customers/{card_code}/active")
+    def set_customer_card_active(card_code: str, data: ActiveIn,
+                                 request: Request,
+                                 db: Session = Depends(get_db),
+                                 admin: User = Depends(require_admin)):
+        """Desativa ou reativa o cartão deste cliente (só o ADM da
+        própria loja; caixa leva 403 e outra loja também).
+
+        Desativado: não pontua, não resgata e o relógio de
+        validade DELE pausa — ao reativar, o prazo restante
+        continua de onde parou, sem perder os dias desativado.
+        Os outros clientes seguem contando normalmente."""
+        customer = customer_or_404(db, card_code)
+        ensure_business_access(admin, customer.business_id)
+        business = db.get(Business, customer.business_id)
+        now = datetime.now(timezone.utc)
+        if data.active:
+            if customer.card_active is False:
+                if customer.deactivated_at is not None:
+                    paused = now - _as_utc(customer.deactivated_at)
+                    customer.paused_seconds = (
+                        (customer.paused_seconds or 0)
+                        + max(0, int(paused.total_seconds())))
+                customer.deactivated_at = None
+                customer.card_active = True
+                audit(db, admin.username, "reativar_cartao_cliente",
+                      customer.card_code)
+        else:
+            if customer.card_active is not False:
+                customer.card_active = False
+                customer.deactivated_at = now
+                # Sem alerta de quase-prêmio enquanto desativado.
+                for alert in db.scalars(select(AdminAlert).where(
+                        AdminAlert.customer_id == customer.id,
+                        AdminAlert.status.in_(
+                            ["ativa", "dispensada"]))).all():
+                    alert.status = "encerrada"
+                audit(db, admin.username, "desativar_cartao_cliente",
+                      customer.card_code)
+        bump_and_notify(db, customer)
+        db.commit()
+        schedule_google_customer_sync(business, customer, request)
+        return {"card_code": customer.card_code,
+                "name": customer.name,
+                "card_active": customer.card_active is not False,
+                "points": customer.points,
+                "expires_at": _iso(customer_expires_at(
+                    db, customer, business))}
 
     # ---------- ADM propõe edição; cliente autoriza no site dele ----------
     @app.post("/api/customers/{card_code}/edit-request", status_code=201)
@@ -1863,14 +2091,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             new_phone = None
         if new_name is None and new_phone is None:
             raise HTTPException(422, "nenhuma alteração para propor")
-        if new_phone is not None:
-            clash = db.scalar(select(Customer).where(
-                Customer.business_id == customer.business_id,
-                Customer.phone_hash == blind_index(new_phone, "phone"),
-                Customer.id != customer.id, Customer.active.is_(True)))
-            if clash is not None:
-                raise HTTPException(
-                    409, "já existe outro cliente com esse telefone")
+        clash_query = select(Customer).where(
+            Customer.business_id == customer.business_id,
+            Customer.id != customer.id, Customer.active.is_(True))
+        if new_phone is not None and db.scalar(clash_query.where(
+                Customer.phone_hash == blind_index(
+                    normalize_phone(new_phone), "phone"))):
+            raise HTTPException(
+                409, "já existe outro cliente com esse telefone")
+        if new_name is not None and db.scalar(clash_query.where(
+                Customer.name_hash == blind_index(
+                    normalize_name(new_name), "name"))):
+            raise HTTPException(
+                409, "já existe outro cliente com esse nome")
         req = CustomerEditRequest(
             customer_id=customer.id, business_id=customer.business_id,
             requested_by=admin.username,

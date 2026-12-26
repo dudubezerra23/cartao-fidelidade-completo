@@ -5,6 +5,8 @@ import base64
 import hashlib
 import hmac
 import os
+import re
+import unicodedata
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from sqlalchemy import Text
@@ -52,6 +54,29 @@ def decrypt_text(value: str | None) -> str | None:
     key, _ = _keys()
     blob = base64.b64decode(value[len(_PREFIX):])
     return AESGCM(key).decrypt(blob[:12], blob[12:], None).decode()
+
+
+def normalize_name(value: str | None) -> str:
+    """Nome comparável: sem acentos, sem caixa, espaços únicos.
+
+    "José  da Silva", "jose da silva" e "JOSÉ DA SILVA" viram a
+    mesma coisa — é assim que o cadastro reconhece nome repetido
+    na mesma loja sem guardar o nome em texto puro."""
+    plain = unicodedata.normalize("NFKD", value or "").encode(
+        "ascii", "ignore").decode()
+    return re.sub(r"\s+", " ", plain).strip().lower()
+
+
+def normalize_phone(value: str | None) -> str:
+    """Telefone comparável: só dígitos, sem o código do país.
+
+    "(71) 99999-1234", "71999991234" e "+55 71 99999-1234" viram
+    os mesmos dígitos — cadastro repetido é reconhecido em
+    qualquer formato."""
+    digits = re.sub(r"\D", "", value or "")
+    if len(digits) in (12, 13) and digits.startswith("55"):
+        digits = digits[2:]
+    return digits
 
 
 def blind_index(value: str | None, purpose: str) -> str | None:

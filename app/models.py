@@ -6,7 +6,8 @@ from sqlalchemy import (Boolean, DateTime, Float, ForeignKey, Integer,
                         String, Text, event)
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
-from .crypto import EncryptedText, blind_index
+from .crypto import (EncryptedText, blind_index, normalize_name,
+                     normalize_phone)
 
 
 class Base(DeclarativeBase):
@@ -51,6 +52,10 @@ class Business(Base):
     goal_points: Mapped[int] = mapped_column(Integer, default=10)
     points_per_purchase: Mapped[int] = mapped_column(Integer, default=1)
     welcome_points: Mapped[int] = mapped_column(Integer, default=1)
+    # Validade por inatividade DESTA loja (meses sem comprar/pontuar
+    # até o cadastro e os pontos serem excluídos). Cada loja define
+    # a sua no painel; o padrão continua 3 meses.
+    inactivity_months: Mapped[int] = mapped_column(Integer, default=3)
     background_color: Mapped[str] = mapped_column(String(20), default="#14532d")
     foreground_color: Mapped[str] = mapped_column(String(20), default="#ffffff")
     label_color: Mapped[str] = mapped_column(String(20), default="#bbf7d0")
@@ -97,6 +102,11 @@ class Customer(Base):
     phone: Mapped[str] = mapped_column(EncryptedText)
     phone_hash: Mapped[str | None] = mapped_column(
         String(64), index=True, nullable=True)
+    # Índice cego do nome normalizado (sem acento/caixa/espaço
+    # extra): reconhece cadastro repetido pelo nome na mesma loja
+    # sem guardar o nome em texto puro.
+    name_hash: Mapped[str | None] = mapped_column(
+        String(64), index=True, nullable=True)
     # Código público do cartão (vai no QR/barcode e no serial do passe).
     card_code: Mapped[str] = mapped_column(String(40), unique=True, index=True)
     # Token secreto do passe (autentica atualizações da Apple Wallet).
@@ -111,6 +121,22 @@ class Customer(Base):
         DateTime(timezone=True), nullable=True)
     terms_version: Mapped[str | None] = mapped_column(
         String(40), nullable=True)
+    # Prazo de validade (meses) que valia no aceite/compra mais
+    # recente deste cliente. Se a loja encurtar o prazo, quem já
+    # estava não é apagado de surpresa: o prazo novo só passa a
+    # contar da próxima compra dele. Se a loja alongar, o prazo
+    # maior já vale na hora (ver customer_expires_at).
+    terms_inactivity_months: Mapped[int | None] = mapped_column(
+        Integer, nullable=True)
+    # Cartão desativado pela loja (só este cliente): não pontua nem
+    # resgata e o relógio de validade dele PAUSA enquanto estiver
+    # desativado. paused_seconds acumula o tempo já passado
+    # desativado; deactivated_at marca o início da pausa atual.
+    # Ao reativar, o prazo restante continua de onde parou.
+    card_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    deactivated_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True)
+    paused_seconds: Mapped[int] = mapped_column(Integer, default=0)
     active: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow)
@@ -211,7 +237,12 @@ def _fill_hashes(mapper, connection, target) -> None:
     if hasattr(target, "username"):
         target.username_hash = blind_index(target.username, "username")
     if hasattr(target, "phone"):
-        target.phone_hash = blind_index(target.phone, "phone")
+        # Telefone e nome comparáveis: o mesmo cadastro é
+        # reconhecido com ou sem +55, parênteses, acento e caixa.
+        target.phone_hash = blind_index(
+            normalize_phone(target.phone), "phone")
+        target.name_hash = blind_index(
+            normalize_name(target.name), "name")
 
 
 for _model in (User, Customer):

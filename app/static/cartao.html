@@ -1,12 +1,12 @@
 <!doctype html><html lang="pt-BR"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Meu cartão fidelidade</title><link rel="icon" type="image/svg+xml" href="/static/favicon.svg?v=2026-12-25-icone-aba"><link rel="apple-touch-icon" href="/static/favicon.png?v=2026-12-25-icone-aba"><link rel="stylesheet" href="/static/app.css?v=2026-12-25-caixa-cliente-minimizar-design"></head>
+<title>Meu cartão fidelidade</title><link rel="icon" type="image/svg+xml" href="/static/favicon.svg?v=2026-12-25-icone-aba"><link rel="apple-touch-icon" href="/static/favicon.png?v=2026-12-25-icone-aba"><link rel="stylesheet" href="/static/app.css?v=2026-12-25-validade-desativar-duplicados"></head>
 <body><main class="narrow" style="margin-top:5vh">
 <div class="loyalty-card" id="card"><img class="store-logo hidden" id="storeLogo" alt="Logomarca da loja"><div id="storeName" style="font-weight:800;font-size:22px">Carregando…</div>
 <div class="points" id="points"></div><div class="stamps" id="stamps"></div>
 <div id="progress" style="font-weight:700"></div>
 <div id="customer" style="opacity:.9"></div>
-<div id="expiry" style="opacity:.85;font-size:13px;margin-top:4px"></div></div>
+<div id="expiry" style="opacity:.85;font-size:13px;margin-top:4px"></div><div id="deactivatedNotice" class="hidden" style="margin-top:12px;font-weight:800">⏸ Seu cartão está desativado pela loja. Fale com o proprietário da loja para reativar — seus pontos e o prazo de validade estão pausados, sem perder nada.</div></div>
 <section class="card center"><h2>🧾 Meu QR Code</h2>
 <p class="sub">Mostre este QR Code no caixa a cada compra: a loja lê e lança seus pontos sem você precisar digitar nada.</p>
 <img class="qr-img" id="customerQr" alt="Meu QR Code de cliente" style="margin-top:12px">
@@ -23,7 +23,7 @@
 </div><p class="msg" id="msg"></p>
 <small id="walletNote"></small></section>
 <p class="footer-note">Apresente este cartão no caixa a cada compra para ganhar pontos.</p>
-</main><script src="/static/app.js?v=2026-12-25-caixa-cliente-minimizar-design"></script><script>
+</main><script src="/static/app.js?v=2026-12-25-validade-desativar-duplicados"></script><script>
 const code=location.pathname.split("/").pop();let data=null;
 async function refresh(){try{data=await api("/api/cards/"+encodeURIComponent(code));
 $("#storeName").textContent=data.business.name;
@@ -36,9 +36,15 @@ $("#points").textContent=data.customer.points+"/"+data.business.goal_points+" po
 renderStamps($("#stamps"),data.customer.points,data.business.goal_points,data.business.strip_symbol);
 $("#progress").textContent=data.customer.progress;
 $("#customer").textContent=data.customer.name+" · "+data.customer.card_code;
-if(data.customer.expires_at){
+const deactivated=data.customer.card_active===false;
+$("#deactivatedNotice").classList.toggle("hidden",!deactivated);
+$("#appleBtn").disabled=deactivated;$("#googleBtn").disabled=deactivated;
+if(deactivated){
+$("#expiry").textContent="⏸ Validade pausada enquanto o cartão estiver desativado.";
+}else if(data.customer.expires_at){
 const d=new Date(data.customer.expires_at);
-$("#expiry").textContent="⏰ Compre até "+d.toLocaleDateString("pt-BR")+" para não perder seus pontos (3 meses sem comprar exclui o cadastro).";
+const months=data.customer.inactivity_months||3;
+$("#expiry").textContent="⏰ Compre até "+d.toLocaleDateString("pt-BR")+" para não perder seus pontos ("+months+(months===1?" mês":" meses")+" sem comprar exclui o cadastro).";
 }
 paintLoyaltyCard($("#card"),data.business);
 const notes=[];

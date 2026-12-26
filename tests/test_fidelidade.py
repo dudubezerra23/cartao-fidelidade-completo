@@ -54,10 +54,16 @@ def test_full_flow_signup_points_redeem_and_persistence(client, tmp_path):
     assert card["customer"]["points"] == 1  # boas-vindas
     code = card["customer"]["card_code"]
 
-    # Cadastro repetido com o mesmo telefone devolve o mesmo cartão.
-    again = signup(client)
-    assert again["already_registered"] is True
-    assert again["customer"]["card_code"] == code
+    # Cadastro repetido na mesma loja é bloqueado, sem revelar o
+    # cadastro existente, mandando falar com o proprietário.
+    again = client.post(
+        "/api/public/businesses/acai-do-cais/signup",
+        json={"name": "Ana Souza", "phone": "(71) 99999-1234",
+              "accept_terms": True})
+    assert again.status_code == 409, again.text
+    assert "Não foi possível criar o cadastro" in again.json()["detail"]
+    assert "proprietário da loja" in again.json()["detail"]
+    assert code not in again.text
 
     for _ in range(9):
         result = client.post("/api/points/add", headers=admin,
@@ -1170,11 +1176,11 @@ def test_aviso_expiracao_no_cadastro_cartao_e_termos(client):
     assert "3 meses sem comprar" in public["inactivity_notice"]
     assert "excluídos" in public["inactivity_notice"]
     assert "3 meses sem comprar/pontuar" in public["terms_text"]
-    assert public["terms_version"] == "2026-12-24-v3"
+    assert public["terms_version"] == "2026-12-25-v4"
     # Faixa visível na página de cadastro, sem travar o formulário.
     page = client.get("/loja/acai-do-cais").text
     assert "Validade do cartão" in page
-    assert "3 meses sem comprar/pontuar" in page
+    assert "inactivity_notice" in page  # prazo da loja entra via API
     # Cartão mostra a data limite para não perder os pontos.
     card = signup(client)
     card_page = client.get(
@@ -1295,8 +1301,9 @@ def test_logomarca_da_loja_envia_aparece_e_remove(client, tmp_path):
     assert removed.json()["ok"] is True
     assert removed.json()["has_logo"] is False
     assert removed.json()["logo_url"] is None
-    # Remover a logo volta ao tema padrão do sistema.
-    assert removed.json()["theme"] is None
+    # Remover a logo volta ao tema padrão COMPLETO do sistema.
+    assert removed.json()["theme"]["card_surface"]
+    assert removed.json()["theme"]["primary"]
     assert removed.json()["theme_source"] == "padrao"
     assert client2.get(
         "/api/public/businesses/pizzaria-do-ze/logo").status_code == 404
@@ -1348,9 +1355,9 @@ def test_logomarca_recusa_formato_invalido_e_grande_demais(client):
         assert len(image.content) <= 512 * 1_024
 
 
-def test_termos_v3_com_clausula_da_camera_e_regra_3_meses(client):
+def test_termos_v4_com_clausula_da_camera_e_validade_da_loja(client):
     public = client.get("/api/public/businesses/acai-do-cais").json()
-    assert public["terms_version"] == "2026-12-24-v3"
+    assert public["terms_version"] == "2026-12-25-v4"
     terms = public["terms_text"]
     # Regra dos 3 meses continua, e entra a cláusula da câmera.
     assert "3 meses sem comprar/pontuar" in terms
@@ -1362,7 +1369,7 @@ def test_termos_v3_com_clausula_da_camera_e_regra_3_meses(client):
     card = signup(client)
     admin = login(client)
     customers = client.get("/api/customers", headers=admin).json()
-    assert customers[0]["terms_version"] == "2026-12-24-v3"
+    assert customers[0]["terms_version"] == "2026-12-25-v4"
     assert card["customer"]["card_code"] == customers[0]["card_code"]
 
 
@@ -1950,10 +1957,13 @@ def test_cores_automaticas_da_logomarca_e_ajuste_manual(client, tmp_path):
     caixa_b = login(client, "caixapizza", "caixa12345")
     demo = client.get("/api/businesses", headers=super_admin).json()[0]
 
-    # Sem logomarca: tema padrão (None) no painel e para o cliente.
-    assert demo["theme"] is None and demo["theme_source"] == "padrao"
-    assert client.get(
-        "/api/public/businesses/pizzaria-do-ze").json()["theme"] is None
+    # Sem logomarca: tema padrão COMPLETO (design atual) no painel
+    # e para o cliente, nunca o visual primário.
+    assert demo["theme"]["card_surface"]
+    assert demo["theme_source"] == "padrao"
+    public_b = client.get("/api/public/businesses/pizzaria-do-ze").json()
+    assert public_b["theme"]["primary"] == demo["theme"]["primary"]
+    assert public_b["theme"]["card_surface"]
 
     # Logo escura com dourado (tipo Lambuzzi): telas escuras, cor
     # principal dourada e texto legível.
@@ -1985,9 +1995,12 @@ def test_cores_automaticas_da_logomarca_e_ajuste_manual(client, tmp_path):
     # Cartão de pontos acompanha: fundo escuro, texto legível.
     assert _contraste(card_b["business"]["foreground_color"],
                       card_b["business"]["background_color"]) >= 4.5
-    # Isolamento: a outra loja continua no padrão.
-    assert client.get(
-        "/api/public/businesses/acai-do-cais").json()["theme"] is None
+    # Isolamento: a outra loja continua no tema padrão completo,
+    # sem herdar as cores da logomarca da vizinha.
+    tema_demo = client.get(
+        "/api/public/businesses/acai-do-cais").json()["theme"]
+    assert tema_demo["primary"] != theme["primary"]
+    assert tema_demo["card_surface"]
     # Páginas aplicam o tema da loja.
     assert "applyTheme(biz.theme" in client.get(
         "/loja/pizzaria-do-ze").text
@@ -2064,10 +2077,11 @@ def test_cores_automaticas_da_logomarca_e_ajuste_manual(client, tmp_path):
         "DELETE", f"/api/businesses/{store_b['id']}/logo",
         headers=admin_b2)
     assert removed.status_code == 200, removed.text
-    assert removed.json()["theme"] is None
+    assert removed.json()["theme"]["card_surface"]
     assert removed.json()["theme_source"] == "padrao"
     assert client2.get(
-        "/api/public/businesses/pizzaria-do-ze").json()["theme"] is None
+        "/api/public/businesses/pizzaria-do-ze"
+    ).json()["theme"]["card_surface"]
     # Sem logo, voltar às cores dela é recusado com mensagem clara.
     refused = client2.post(
         f"/api/businesses/{store_b['id']}/theme/from-logo",
@@ -2200,3 +2214,230 @@ def test_caixa_do_cliente_mais_clara_e_minimizar_design(client, tmp_path):
     assert 'id="designCard" class="hidden"' in html or \
         'class="card hidden" id="designCard"' in html
     assert 'id="designMenuBtn" class="hidden"' in html
+
+
+def _patch_business(client, headers, business_id, **patch):
+    current = client.get("/api/businesses", headers=headers).json()
+    mine = next(b for b in current if b["id"] == business_id)
+    body = {k: mine[k] for k in (
+        "name", "reward_label", "goal_points", "points_per_purchase",
+        "welcome_points", "inactivity_months", "background_color",
+        "foreground_color", "label_color", "latitude", "longitude",
+        "relevant_text", "logo_text", "strip_symbol", "max_distance_m")}
+    body.update(patch)
+    response = client.patch(f"/api/businesses/{business_id}",
+                            headers=headers, json=body)
+    assert response.status_code == 200, response.text
+    return response
+
+
+def test_validade_configuravel_por_loja_sem_apagar_de_surpresa(
+        client, tmp_path):
+    super_admin = login(client)
+    demo = client.get("/api/businesses", headers=super_admin).json()[0]
+    assert demo["inactivity_months"] == 3  # padrão
+    card = signup(client)
+    code = card["customer"]["card_code"]
+    assert card["customer"]["inactivity_months"] == 3
+
+    # ADM encurta para 1 mês: quem já estava NÃO é apagado de
+    # surpresa, mesmo já tendo passado de 1 mês sem comprar.
+    _patch_business(client, super_admin, demo["id"], inactivity_months=1)
+    public = client.get("/api/public/businesses/acai-do-cais").json()
+    assert public["inactivity_months"] == 1
+    assert "1 mês sem comprar" in public["inactivity_notice"]
+    assert "1 mês sem comprar/pontuar" in public["terms_text"]
+    _age_customer(tmp_path, code, days=45)
+    client2 = TestClient(create_app(make_settings(tmp_path)))
+    assert client2.get(f"/api/cards/{code}").status_code == 200
+    # Comprou: o prazo novo (1 mês) passa a contar desta compra.
+    admin2 = login(client2)
+    client2.post("/api/points/add", headers=admin2,
+                 json={"card_code": code})
+    _age_customer(tmp_path, code, days=45)
+    client3 = TestClient(create_app(make_settings(tmp_path)))
+    assert client3.get(f"/api/cards/{code}").status_code == 404
+
+    # Alongar vale na hora: loja com 12 meses não exclui quem está
+    # há 100 dias sem comprar, e o aviso/termos refletem o prazo.
+    card2 = signup(client3, name="Cliente Novo",
+                   phone="(71) 97777-2222")
+    code2 = card2["customer"]["card_code"]
+    admin3 = login(client3)
+    demo3 = client3.get("/api/businesses", headers=admin3).json()[0]
+    _patch_business(client3, admin3, demo3["id"], inactivity_months=12)
+    _age_customer(tmp_path, code2, days=100)
+    client4 = TestClient(create_app(make_settings(tmp_path)))
+    got = client4.get(f"/api/cards/{code2}")
+    assert got.status_code == 200
+    assert got.json()["customer"]["inactivity_months"] == 12
+    assert "12 meses" in got.json()["customer"]["inactivity_notice"]
+    # Limites sãos: 0 e 25 meses são recusados.
+    for bad in (0, 25):
+        body = {"name": demo3["name"], "inactivity_months": bad}
+        assert client4.patch(
+            f"/api/businesses/{demo3['id']}", headers=login(client4),
+            json=body).status_code == 422
+    # Campo no painel, só nas regras do ADM.
+    html = client4.get("/admin").text
+    assert 'name="inactivity_months"' in html
+    assert "Validade sem comprar (meses)" in html
+
+
+def test_desativar_cartao_pausa_validade_e_bloqueia_uso(
+        client, tmp_path):
+    super_admin = login(client)
+    store_b = create_store(client, super_admin).json()
+    admin_b = login(client, "pizzariaze", "pizza12345")
+    client.post("/api/users", headers=admin_b, json={
+        "username": "caixapizza", "password": "caixa12345",
+        "role": "caixa"})
+    caixa_b = login(client, "caixapizza", "caixa12345")
+    card = client.post(
+        "/api/public/businesses/pizzaria-do-ze/signup",
+        json={"name": "Maria Pizza", "phone": "(71) 96666-3333",
+              "accept_terms": True}).json()
+    code = card["customer"]["card_code"]
+    other = client.post(
+        "/api/public/businesses/pizzaria-do-ze/signup",
+        json={"name": "João Pizza", "phone": "(71) 96666-4444",
+              "accept_terms": True}).json()
+    other_code = other["customer"]["card_code"]
+
+    # Caixa não desativa; ADM de outra loja também não.
+    assert client.patch(f"/api/customers/{code}/active",
+                        headers=caixa_b,
+                        json={"active": False}).status_code == 403
+    assert client.patch(f"/api/customers/{code}/active",
+                        headers=super_admin,
+                        json={"active": False}).status_code == 403
+
+    # ADM da loja desativa: não pontua, não resgata, página avisa.
+    off = client.patch(f"/api/customers/{code}/active",
+                       headers=admin_b, json={"active": False})
+    assert off.status_code == 200, off.text
+    assert off.json()["card_active"] is False
+    assert client.post("/api/points/add", headers=admin_b,
+                       json={"card_code": code}).status_code == 403
+    assert client.post("/api/points/redeem", headers=admin_b,
+                       json={"card_code": code}).status_code == 403
+    assert client.get(
+        f"/api/cards/{code}/google").status_code == 403
+    page_card = client.get(f"/api/cards/{code}").json()
+    assert page_card["customer"]["card_active"] is False
+    assert "desativado" in page_card["customer"]["progress"]
+    assert "deactivatedNotice" in client.get(f"/cartao/{code}").text
+    listed = {c["card_code"]: c for c in client.get(
+        "/api/customers", headers=admin_b).json()}
+    assert listed[code]["card_active"] is False
+    assert listed[other_code]["card_active"] is True
+
+    # Tempo passa além do prazo: o desativado NÃO vence (relógio
+    # pausado) e o outro cliente, que seguiu contando, vence.
+    _age_customer(tmp_path, code, days=200)
+    _age_customer(tmp_path, other_code, days=200)
+    raw = sqlite3.connect(tmp_path / "fidelidade.db")
+    raw.execute(
+        "UPDATE customers SET deactivated_at=? WHERE card_code=?",
+        ((datetime.now(timezone.utc)
+          - timedelta(days=200)).strftime("%Y-%m-%d %H:%M:%S"), code))
+    raw.commit(); raw.close()
+    client2 = TestClient(create_app(make_settings(tmp_path)))
+    assert client2.get(f"/api/cards/{code}").status_code == 200
+    assert client2.get(f"/api/cards/{other_code}").status_code == 404
+
+    # Reativar retoma de onde parou: o restante do prazo continua
+    # valendo (não zera nem já nasce vencido).
+    admin_b2 = login(client2, "pizzariaze", "pizza12345")
+    on = client2.patch(f"/api/customers/{code}/active",
+                       headers=admin_b2, json={"active": True})
+    assert on.status_code == 200, on.text
+    assert on.json()["card_active"] is True
+    assert client2.get(f"/api/cards/{code}").status_code == 200
+    # E volta a pontuar normalmente.
+    result = client2.post("/api/points/add", headers=admin_b2,
+                          json={"card_code": code})
+    assert result.status_code == 200, result.text
+    # Botão no painel, só para ADM.
+    html = client2.get("/admin").text
+    assert "Desativar cartão" in html and "Reativar cartão" in html
+    assert "toggle-card" in html
+
+
+def test_cadastro_duplicado_nome_ou_telefone_na_mesma_loja(client):
+    super_admin = login(client)
+    create_store(client, super_admin)
+    card = signup(client, name="José da Silva",
+                  phone="(71) 99999-1234")
+    code = card["customer"]["card_code"]
+
+    # Mesmo telefone em outro formato (+55, sem parênteses).
+    for name, phone in [
+            ("Outra Pessoa", "+55 71 99999-1234"),
+            ("Outra Pessoa", "71999991234"),
+            # Mesmo nome sem acento/caixa/espaço extra, outro fone.
+            ("jose  da silva", "(71) 98888-0000"),
+            ("JOSÉ DA SILVA", "(71) 97777-0000")]:
+        response = client.post(
+            "/api/public/businesses/acai-do-cais/signup",
+            json={"name": name, "phone": phone, "accept_terms": True})
+        assert response.status_code == 409, response.text
+        detail = response.json()["detail"]
+        assert "Não foi possível criar o cadastro" in detail
+        assert "proprietário da loja" in detail
+        # Não revela dado do cadastro existente.
+        assert code not in response.text
+        assert "99999" not in response.text
+
+    # Mesmo nome e telefone em OUTRA loja: permitido.
+    other = client.post(
+        "/api/public/businesses/pizzaria-do-ze/signup",
+        json={"name": "José da Silva", "phone": "(71) 99999-1234",
+              "accept_terms": True})
+    assert other.status_code == 201, other.text
+    assert other.json()["customer"]["card_code"] != code
+
+
+def test_loja_nova_nasce_com_design_atual_completo(client, tmp_path):
+    super_admin = login(client)
+    created = create_store(client, super_admin).json()
+    # Tema completo já na criação, sem logomarca.
+    assert created["theme"]["primary"]
+    assert created["theme"]["card_surface"]
+    assert created["theme"]["background"]
+    assert created["theme_source"] == "padrao"
+    assert created["inactivity_months"] == 3
+    public = client.get("/api/public/businesses/pizzaria-do-ze").json()
+    assert public["theme"]["card_surface"]
+    admin_b = login(client, "pizzariaze", "pizza12345")
+    mine = client.get("/api/businesses", headers=admin_b).json()[0]
+    assert mine["theme"]["primary"] == created["theme"]["primary"]
+    # Loja antiga sem paleta gravada ganha o design atual na
+    # subida, sem precisar mexer em nada.
+    raw = sqlite3.connect(tmp_path / "fidelidade.db")
+    raw.execute("UPDATE businesses SET theme_palette=NULL")
+    raw.commit(); raw.close()
+    client2 = TestClient(create_app(make_settings(tmp_path)))
+    public2 = client2.get(
+        "/api/public/businesses/pizzaria-do-ze").json()
+    assert public2["theme"]["card_surface"]
+    assert public2["theme"]["primary"]
+
+
+def test_pontos_e_qr_centralizados_na_tela_do_cliente(client):
+    card = signup(client)
+    code = card["customer"]["card_code"]
+    css = client.get(
+        "/static/app.css?v=2026-12-25-validade-desativar-duplicados"
+    ).text
+    # Só os pontos/carimbos centralizados e justificados.
+    assert ".stamps{display:flex;flex-wrap:wrap" in css
+    assert "justify-content:center" in css
+    assert "text-align:center" in css
+    assert ".loyalty-card .points{" in css
+    assert ".qr-img{display:block;margin-left:auto;margin-right:auto}" \
+        in css
+    page = client.get(f"/cartao/{code}").text
+    assert 'class="card center"' in page  # seção do QR centralizada
+    assert 'id="customerQr"' in page
+    assert 'class="stamps" id="stamps"' in page

@@ -50,14 +50,19 @@ mostrando quantos pontos faltam para o prêmio.
     informando a atual; é assim que o dono da loja troca a senha
     inicial entregue pelo ADM geral. Ao trocar, as outras sessões
     abertas com a senha antiga param de valer.
-12. **Validade de 3 meses sem comprar** — cliente que ficar 3 meses
-    corridos sem pontuar (contados do cadastro ou da última
-    compra/resgate, o que for mais recente) tem cadastro e pontos
-    excluídos automaticamente e precisa se cadastrar de novo, do
-    zero. A regra é avisada em faixa visível na página de cadastro,
-    está nos termos (versão `2026-12-24-v3`) e a data limite aparece
-    no cartão do cliente e na lista de clientes do painel; cada
-    compra renova o prazo. A limpeza roda na subida do servidor e
+12. **Validade sem comprar, definida por cada loja** — em
+    ⚙️ Regras da fidelidade o ADM escolhe o prazo (1 a 24 meses;
+    padrão 3). Cliente que ficar esse tempo sem pontuar (contado do
+    cadastro ou da última compra/resgate, o que for mais recente)
+    tem cadastro e pontos excluídos automaticamente e precisa se
+    cadastrar de novo, do zero. A regra é avisada em faixa visível
+    na página de cadastro, está nos termos (versão `2026-12-25-v4`,
+    com o prazo da loja) e a data limite aparece no cartão do
+    cliente e na lista de clientes do painel; cada compra renova o
+    prazo. Se a loja encurtar o prazo, ninguém é apagado de
+    surpresa: o prazo novo só conta da próxima compra de cada
+    cliente; se alongar, o prazo maior já vale na hora. A limpeza
+    roda na subida do servidor e
     depois no máximo a cada 6 horas, aproveitando as visitas — no
     Render gratuito, ao acordar ele limpa quem venceu.
 13. **Leitor de QR do cliente pela câmera** — no painel, **📷 Ler QR
@@ -71,7 +76,7 @@ mostrando quantos pontos faltam para o prêmio.
     servidor — e a câmera desliga ao ler, ao fechar ou ao sair da
     tela. Sem permissão ou sem câmera, o painel explica e o código
     pode ser digitado. A cláusula da câmera está no aviso de
-    LGPD/termos (versão `2026-12-24-v3`).
+    LGPD/termos (versão `2026-12-25-v4`).
 
 ## Papéis: ADM geral, ADM da loja e caixa
 
@@ -249,7 +254,8 @@ Google Wallet, botões da carteira, design/localização só do ADM,
 QR do cliente, edição com autorização, alerta a 2 pontos, LGPD,
 promoção do ADM geral sem trocar a senha, cadastro de loja nova com
 ADM próprio, isolamento entre lojas, desativação de loja, expiração
-por inatividade de 3 meses, logomarca editável por loja e leitura do
+por inatividade no prazo de cada loja, desativar/reativar cartão
+com validade pausada, cadastro duplicado bloqueado, logomarca editável por loja e leitura do
 QR do cliente pela câmera (decodificação com o jsQR embutido).
 
 ## Estrutura
@@ -314,3 +320,21 @@ loja que já tinha paleta salva, sem reenviar a logomarca. A seção
 🎨 Design e cores ganhou botão Minimizar/Expandir igual ao da
 logomarca, com estado lembrado no aparelho; o item do ☰ Menu expande
 a seção e rola até ela.
+
+Atualização 2026-12-25 (validade por loja, desativar cartão,
+duplicados e centralização): cada loja define a validade sem
+comprar (1 a 24 meses, padrão 3) nas regras do painel, refletida no
+cadastro, nos termos v4 e no cartão; encurtar não apaga ninguém de
+surpresa (o prazo novo conta da próxima compra) e alongar já vale.
+O ADM da loja desativa/reativa o cartão de um cliente na lista de
+clientes: desativado não pontua, não resgata, a página avisa para
+falar com o proprietário e o relógio de validade DELE pausa (os
+outros seguem contando), retomando de onde parou ao reativar;
+caixa não desativa. Cadastro com nome ou telefone já existente
+NAQUELA loja (comparados normalizados, sem acento/caixa/+55) é
+bloqueado com aviso para falar com o proprietário, sem revelar o
+cadastro existente; em outra loja cadastra normal. Loja nova (e
+loja antiga sem tema) nasce com o design atual completo do painel
+e das páginas do cliente, não com o visual primário. Na tela do
+cliente, os pontos/carimbos ficam centralizados e justificados e o
+QR Code fica centralizado.

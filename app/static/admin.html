@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Cartão Fidelidade — Painel da Loja</title><link rel="icon" type="image/svg+xml" href="/static/favicon.svg?v=2026-12-25-icone-aba"><link rel="apple-touch-icon" href="/static/favicon.png?v=2026-12-25-icone-aba">
-<link rel="stylesheet" href="/static/app.css?v=2026-12-25-caixa-cliente-minimizar-design">
+<link rel="stylesheet" href="/static/app.css?v=2026-12-25-validade-desativar-duplicados">
 </head>
 <body>
 <div class="shell">
@@ -56,6 +56,7 @@
     <label>Meta de pontos<input name="goal_points" type="number" min="1" value="10" required></label>
     <label>Pontos por compra<input name="points_per_purchase" type="number" min="1" value="1" required></label>
     <label>Pontos de boas-vindas<input name="welcome_points" type="number" min="0" value="1" required></label>
+    <label>Validade sem comprar (meses)<input name="inactivity_months" type="number" min="1" max="24" value="3" required></label>
     <label class="grow">Usuário do ADM da loja<input name="admin_username" required minlength="3" autocomplete="off" placeholder="Ex.: pizzariaze"></label>
     <label class="grow">Senha do ADM da loja<input name="admin_password" type="password" required minlength="8" autocomplete="new-password" placeholder="Mínimo 8 caracteres"></label>
     <button class="primary">Criar loja</button>
@@ -146,8 +147,10 @@
     <label>Meta de pontos<input name="goal_points" type="number" min="1" required></label>
     <label>Pontos por compra<input name="points_per_purchase" type="number" min="1" required></label>
     <label>Pontos de boas-vindas<input name="welcome_points" type="number" min="0" required></label>
+    <label>Validade sem comprar (meses)<input name="inactivity_months" type="number" min="1" max="24" required></label>
     <button class="primary">Salvar regras</button>
   </form>
+  <p class="sub">⏰ Validade: cliente que ficar esse tempo sem comprar/pontuar tem cadastro e pontos excluídos e precisa se cadastrar de novo. Se você encurtar o prazo, ninguém é apagado de surpresa: o prazo novo só passa a contar da próxima compra de cada cliente. Se alongar, o prazo maior já vale na hora.</p>
 </section>
 
 <section class="card hidden" id="designCard">
@@ -209,7 +212,7 @@
 <p class="footer-note">🔒 Nome e telefone dos clientes ficam criptografados no banco.</p>
 </div>
 
-<script src="/static/app.js?v=2026-12-25-caixa-cliente-minimizar-design"></script>
+<script src="/static/app.js?v=2026-12-25-validade-desativar-duplicados"></script>
 <script src="/static/jsQR.js?v=2026-12-25-icone-aba"></script>
 <script>
 let me=null,business=null,customers=[];
@@ -219,12 +222,13 @@ function renderCustomers(q=""){
   $("#customers").innerHTML=rows.map(c=>`<tr>
     <td>${esc(c.name)}</td><td>${esc(c.phone)}</td><td><strong>${esc(c.card_code)}</strong></td>
     <td>${c.points}/${c.goal_points??"—"}</td>
-    <td>${c.goal_points&&c.points>=c.goal_points?'<span class="ok">🎁 Prêmio liberado</span>':"Acumulando"}</td>
-    <td>${c.expires_at?new Date(c.expires_at).toLocaleDateString("pt-BR"):"—"}</td>
+    <td>${c.card_active===false?'<span class="bad">⏸ Cartão desativado</span>':c.goal_points&&c.points>=c.goal_points?'<span class="ok">🎁 Prêmio liberado</span>':"Acumulando"}</td>
+    <td>${c.card_active===false?"⏸ Pausada":c.expires_at?new Date(c.expires_at).toLocaleDateString("pt-BR"):"—"}</td>
     <td><div class="btn-row">
-      <button data-action="add" data-code="${esc(c.card_code)}">+1 ponto</button>
-      <button data-action="redeem" data-code="${esc(c.card_code)}">Resgatar</button>
+      <button data-action="add" data-code="${esc(c.card_code)}" ${c.card_active===false?"disabled":""}>+1 ponto</button>
+      <button data-action="redeem" data-code="${esc(c.card_code)}" ${c.card_active===false?"disabled":""}>Resgatar</button>
       ${me&&(me.role==="admin"||me.role==="superadmin")?`<button data-action="edit" data-code="${esc(c.card_code)}">✏️ Editar dados</button>`:""}
+      ${me&&(me.role==="admin"||me.role==="superadmin")?`<button data-action="toggle-card" data-code="${esc(c.card_code)}" data-active="${c.card_active===false?"1":"0"}">${c.card_active===false?"▶️ Reativar cartão":"⏸ Desativar cartão"}</button>`:""}
       ${c.pending_edit_request?'<span class="ok">⏳ aguardando autorização do cliente</span>':""}
     </div></td></tr>`).join("")||'<tr><td colspan="7" class="center">Nenhum cliente ainda. Mostre o QR do caixa!</td></tr>';
 }
@@ -246,7 +250,7 @@ async function refresh(){
       const qr=await api(`/api/businesses/${business.slug}/register-qr`);
       $("#registerQr").src=qr.qr_image;$("#registerUrl").textContent=qr.url;
       const fill=(formId,keys)=>{const f=$(formId);for(const k of keys)if(f[k])f[k].value=business[k]??""};
-      fill("#businessForm",["name","reward_label","goal_points","points_per_purchase","welcome_points"]);
+      fill("#businessForm",["name","reward_label","goal_points","points_per_purchase","welcome_points","inactivity_months"]);
       fill("#designForm",["logo_text","background_color","foreground_color","label_color","strip_symbol"]);
       const theme=business.theme||{};
       $("#designForm").theme_primary.value=theme.primary||"#1d7a4f";
@@ -298,7 +302,7 @@ $("#superBusinessForm").addEventListener("input",ev=>{
 $("#superBusinessForm").addEventListener("submit",async ev=>{
   ev.preventDefault();
   const body=Object.fromEntries(new FormData(ev.target));
-  for(const k of ["goal_points","points_per_purchase","welcome_points"])
+  for(const k of ["goal_points","points_per_purchase","welcome_points","inactivity_months"])
     body[k]=Number(body[k]);
   body.slug=slugify(body.slug||body.name);
   try{
@@ -363,7 +367,8 @@ document.addEventListener("click",async ev=>{
   const btn=ev.target.closest("[data-action]");if(!btn)return;
   try{if(btn.dataset.action==="add")await launch(btn.dataset.code,1);
       if(btn.dataset.action==="redeem")await redeem(btn.dataset.code);
-      if(btn.dataset.action==="edit")await proposeEdit(btn.dataset.code);}
+      if(btn.dataset.action==="edit")await proposeEdit(btn.dataset.code);
+      if(btn.dataset.action==="toggle-card")await toggleCard(btn);}
   catch(e){showMsg(e.message,false)}
 });
 async function proposeEdit(code){
@@ -375,6 +380,20 @@ async function proposeEdit(code){
   await api("/api/customers/"+encodeURIComponent(code)+"/edit-request",
     {method:"POST",body:JSON.stringify({name:name,phone:phone})});
   showMsg("Pedido enviado. ✏️ Só muda quando o cliente aprovar na página do cartão dele.");
+  refresh();
+}
+async function toggleCard(btn){
+  const code=btn.dataset.code,activate=btn.dataset.active==="1";
+  const c=customers.find(x=>x.card_code===code);
+  const who=c?c.name:code;
+  const question=activate
+    ?`Reativar o cartão de ${who}? Ele volta a pontuar e resgatar, e o prazo de validade continua de onde parou.`
+    :`Desativar o cartão de ${who}? Ele para de pontuar e resgatar, e o prazo de validade DELE pausa enquanto estiver desativado (os outros clientes continuam contando). Nada é apagado.`;
+  if(!confirm(question))return;
+  await api("/api/customers/"+encodeURIComponent(code)+"/active",
+    {method:"PATCH",body:JSON.stringify({active:activate})});
+  showMsg(activate?"Cartão reativado. ▶️ Validade retomada de onde parou."
+                  :"Cartão desativado. ⏸ Validade dele pausada.");
   refresh();
 }
 $("#pointsForm").addEventListener("submit",async ev=>{ev.preventDefault();
@@ -470,7 +489,7 @@ document.addEventListener("visibilitychange",()=>{
 function currentBusinessBody(){
   return {name:business.name,reward_label:business.reward_label,
     goal_points:business.goal_points,points_per_purchase:business.points_per_purchase,
-    welcome_points:business.welcome_points,background_color:business.background_color,
+    welcome_points:business.welcome_points,inactivity_months:business.inactivity_months||3,background_color:business.background_color,
     foreground_color:business.foreground_color,label_color:business.label_color,
     latitude:business.latitude,longitude:business.longitude,
     relevant_text:business.relevant_text,logo_text:business.logo_text,
@@ -483,7 +502,7 @@ async function saveBusiness(patch,okText){
 }
 $("#businessForm").addEventListener("submit",async ev=>{ev.preventDefault();
   const body=Object.fromEntries(new FormData(ev.target));
-  for(const k of ["goal_points","points_per_purchase","welcome_points"])body[k]=Number(body[k]);
+  for(const k of ["goal_points","points_per_purchase","welcome_points","inactivity_months"])body[k]=Number(body[k]);
   try{await saveBusiness(body,"Regras salvas. ✅")}catch(e){showMsg(e.message,false)}});
 let pendingLogo=null;
 // A logomarca é de cada loja: só o ADM da própria loja altera a
