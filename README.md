@@ -109,6 +109,63 @@ pontos, usuários e histórico dela — as outras lojas não são tocadas,
 e a loja de demonstração excluída não volta ao reiniciar o servidor.
 Para pausa (ex.: mensalidade atrasada), prefira **Desativar**.
 
+## Esqueceu a senha? Recuperação pelo e-mail da loja
+
+Ao cadastrar uma loja nova, o ADM geral informa o **e-mail do
+dono/ADM da loja**. É para esse e-mail que vai o código de
+recuperação. Lojas antigas sem e-mail cadastrado veem um aviso no
+painel (seção **📧 E-mail de recuperação de senha**) para cadastrar
+— sem travar o uso. O ADM da loja pode ver/alterar o próprio
+e-mail no painel, confirmando a senha atual.
+
+Dois caminhos, sempre com **código de 6 dígitos** enviado ao
+e-mail cadastrado da loja (vale 10 minutos, uso único, poucas
+tentativas erradas, guardado só como hash):
+
+1. **Esqueci minha senha** (tela de login): a loja informa o
+   usuário ou o e-mail, recebe o código e cria uma senha nova.
+   A resposta é sempre genérica, sem revelar se a conta existe.
+   Ao trocar, as sessões antigas param de valer.
+2. **Redefinição pelo ADM geral**: na lista de lojas, botão
+   **🔑 Redefinir senha**. O código vai para o e-mail da loja e a
+   senha temporária **só é gerada depois que a loja informa o
+   código** (ex.: pelo WhatsApp, provando que é ela). Sem o código
+   certo, nada muda. A temporária aparece uma única vez, e no
+   primeiro login o ADM da loja é obrigado a trocar por uma senha
+   só dele.
+
+### Ativar o envio de e-mail (uma vez, pelo dono do sistema)
+
+Sem o envio configurado, as telas avisam que a recuperação por
+e-mail está em ativação. Para ativar, configure as variáveis de
+ambiente no servidor (no Render: serviço → **Environment**). A
+senha do e-mail vai **só lá** — nunca no GitHub nem em chat:
+
+| Variável | Valor |
+| --- | --- |
+| `SMTP_HOST` | servidor de envio (ex.: `smtp.gmail.com`) |
+| `SMTP_PORT` | `587` (padrão) ou `465` |
+| `SMTP_USERNAME` | usuário/conta de envio |
+| `SMTP_PASSWORD` | senha de app ou chave do provedor |
+| `SMTP_FROM` | e-mail remetente que a loja vai ver |
+| `SMTP_FROM_NAME` | nome do remetente (padrão: Cartão Fidelidade) |
+
+Opções gratuitas para começar:
+
+- **Gmail com senha de app**: numa conta Google do sistema, ative
+  a verificação em duas etapas e crie uma *senha de app*
+  (Conta Google → Segurança → Senhas de app). Use
+  `SMTP_HOST=smtp.gmail.com`, `SMTP_PORT=587`,
+  `SMTP_USERNAME`/`SMTP_FROM` = o Gmail, `SMTP_PASSWORD` = a senha
+  de app gerada (não é a senha normal da conta).
+- **Provedor transacional gratuito** (ex.: Brevo, Resend): crie a
+  conta, verifique o remetente e copie host/porta/usuário/chave
+  SMTP que ele mostrar para as variáveis acima.
+
+Depois de salvar as variáveis e o serviço reiniciar, confira em
+`/health`: `email_recovery_ready` deve estar `true`. Aí é só
+testar o **Esqueci minha senha** com uma loja de teste.
+
 ## Rodar agora (demonstração)
 
 Pré-requisito: Python 3.11+.

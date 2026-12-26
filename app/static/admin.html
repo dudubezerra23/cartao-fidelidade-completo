@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Cartão Fidelidade — Painel da Loja</title><link rel="icon" type="image/svg+xml" href="/static/favicon.svg?v=2026-12-25-icone-aba"><link rel="apple-touch-icon" href="/static/favicon.png?v=2026-12-25-icone-aba">
-<link rel="stylesheet" href="/static/app.css?v=2026-12-26-localizacao-endereco">
+<link rel="stylesheet" href="/static/app.css?v=2026-12-26-recuperacao-senha">
 </head>
 <body>
 <div class="shell">
@@ -59,9 +59,10 @@
     <label>Validade sem comprar (meses)<input name="inactivity_months" type="number" min="1" max="24" value="3" required></label>
     <label class="grow">Usuário do ADM da loja<input name="admin_username" required minlength="3" autocomplete="off" placeholder="Ex.: pizzariaze"></label>
     <label class="grow">Senha do ADM da loja<input name="admin_password" type="password" required minlength="8" autocomplete="new-password" placeholder="Mínimo 8 caracteres"></label>
+    <label class="grow">E-mail do dono/ADM da loja (recuperação de senha)<input name="admin_email" type="email" required autocomplete="email" placeholder="Ex.: pizzaria@exemplo.com"></label>
     <button class="primary">Criar loja</button>
   </form>
-  <p class="sub">A senha é só para entregar ao dono da loja: ela fica guardada com segurança e não aparece de novo em nenhuma tela.</p>
+  <p class="sub">A senha é só para entregar ao dono da loja: ela fica guardada com segurança e não aparece de novo em nenhuma tela. Se um dia a loja esquecer a senha, o código de recuperação vai para esse e-mail.</p>
   <div id="superCreated"></div>
 </section>
 
@@ -196,6 +197,19 @@
   </form>
   <p class="msg" id="locationMsg"></p>
 </section>
+<section class="card hidden" id="mustChangeCard">
+  <h2>🔑 Troque a senha temporária</h2>
+  <p class="sub">Você entrou com uma senha temporária gerada pelo administrador do sistema. Para continuar, crie uma senha só sua no cartão <strong>Trocar minha senha</strong> abaixo.</p>
+</section>
+<section class="card" id="recoveryEmailCard">
+  <h2>📧 E-mail de recuperação de senha</h2>
+  <p class="sub" id="recoveryEmailStatus">Carregando…</p>
+  <form id="recoveryEmailForm" style="margin-top:12px">
+    <label class="grow">E-mail da loja<input name="email" type="email" autocomplete="email" placeholder="Ex.: loja@exemplo.com"></label>
+    <label class="grow">Sua senha atual<input name="current_password" type="password" required autocomplete="current-password"></label>
+    <button class="primary">Salvar e-mail</button>
+  </form>
+</section>
 <section class="card" id="passwordCard">
   <h2>🔑 Trocar minha senha</h2>
   <p class="sub">Troque a senha inicial que você recebeu por uma só sua. Ao trocar, as outras sessões abertas com a senha antiga param de valer.</p>
@@ -209,7 +223,7 @@
 <p class="footer-note">🔒 Nome e telefone dos clientes ficam criptografados no banco.</p>
 </div>
 
-<script src="/static/app.js?v=2026-12-26-localizacao-endereco"></script>
+<script src="/static/app.js?v=2026-12-26-recuperacao-senha"></script>
 <script src="/static/jsQR.js?v=2026-12-25-icone-aba"></script>
 <script>
 let me=null,business=null,customers=[];
@@ -295,6 +309,7 @@ async function renderSuperBusinesses(){
     <td>${b.active?'<span class="ok">Ativa</span>':'<span class="bad">Desativada</span>'}</td>
     <td><div class="btn-row">
       <button data-super-toggle="${b.id}" data-active="${b.active?"0":"1"}">${b.active?"Desativar":"Reativar"}</button>
+      <button data-super-reset="${b.id}" data-name="${esc(b.name)}">🔑 Redefinir senha</button>
       <button data-super-delete="${b.id}" data-name="${esc(b.name)}" data-slug="${esc(b.slug)}">🗑 Excluir</button>
     </div></td></tr>`).join("")
     ||'<tr><td colspan="7" class="center">Nenhuma loja ainda.</td></tr>';
@@ -342,6 +357,30 @@ document.addEventListener("click",async ev=>{
         {method:"DELETE",body:JSON.stringify({confirm:typed})});
       showMsg(`Loja "${r.deleted.name}" excluída para sempre. 🗑`);
       refresh();
+    }catch(e){showMsg(e.message,false)}
+    return;
+  }
+  const reset=ev.target.closest("[data-super-reset]");
+  if(reset){
+    if(!confirm(`Redefinir a senha do ADM da loja "${reset.dataset.name}"?\n\n`+
+      `Um código de 6 dígitos vai para o e-mail cadastrado da loja. `+
+      `A senha temporária só é gerada depois que a loja te passar `+
+      `esse código (provando que é ela). Sem o código certo, nada muda.`))return;
+    try{
+      const sent=await api(`/api/super/businesses/${reset.dataset.superReset}/reset-admin-password/request-code`,
+        {method:"POST",body:"{}"});
+      const code=prompt(sent.message+"\n\nDigite o código que a loja recebeu no e-mail:");
+      if(code===null)return;
+      const done=await api(`/api/super/businesses/${reset.dataset.superReset}/reset-admin-password`,
+        {method:"POST",body:JSON.stringify({code:code.trim()})});
+      $("#superCreated").innerHTML=`<div class="alert-item"><span>
+        🔑 Senha temporária da loja <strong>${esc(reset.dataset.name)}</strong> gerada!<br>
+        Usuário: <strong>${esc(done.username)}</strong><br>
+        Senha temporária: <strong>${esc(done.temporary_password)}</strong><br>
+        Entregue ao dono da loja (ex.: pelo WhatsApp). Ela aparece só agora:
+        no primeiro login ele troca por uma senha só dele.</span></div>`;
+      showMsg("Senha temporária gerada. 🔑 Entregue ao dono da loja.");
+      $("#superCreated").scrollIntoView({behavior:"smooth"});
     }catch(e){showMsg(e.message,false)}
     return;
   }
@@ -797,6 +836,27 @@ $("#printQrBtn").addEventListener("click",()=>window.print());
 $("#copyUrlBtn").addEventListener("click",async()=>{
   try{await navigator.clipboard.writeText($("#registerUrl").textContent);toast("Link copiado. 📋")}
   catch{toast("Copie o link manualmente.")}});
+function renderRecoveryEmail(){
+  const status=$("#recoveryEmailStatus"),form=$("#recoveryEmailForm");
+  if(!status||!me)return;
+  form.email.value=me.recovery_email||"";
+  if(me.recovery_email)
+    status.innerHTML=`E-mail cadastrado: <strong>${esc(me.recovery_email)}</strong>. `+
+      `Se você esquecer a senha, o código de recuperação vai para ele.`+
+      (me.email_recovery_ready?"":" (O envio de e-mail ainda está em ativação pelo administrador do sistema.)");
+  else
+    status.innerHTML=`⚠️ <strong>Você ainda não cadastrou um e-mail de recuperação.</strong> `+
+      `Cadastre o e-mail da loja: se um dia esquecer a senha, o código para criar uma nova vai para ele.`;
+}
+$("#recoveryEmailForm").addEventListener("submit",async ev=>{ev.preventDefault();
+  const body=Object.fromEntries(new FormData(ev.target));
+  try{
+    const r=await api("/api/auth/recovery-email",
+      {method:"PUT",body:JSON.stringify(body)});
+    me.recovery_email=r.recovery_email;ev.target.current_password.value="";
+    renderRecoveryEmail();
+    showMsg(r.recovery_email?"E-mail de recuperação salvo. 📧":"E-mail de recuperação removido.");
+  }catch(e){showMsg(e.message,false)}});
 $("#passwordForm").addEventListener("submit",async ev=>{ev.preventDefault();
   const body=Object.fromEntries(new FormData(ev.target));
   if(body.new_password!==body.confirm_password){
@@ -807,12 +867,23 @@ $("#passwordForm").addEventListener("submit",async ev=>{ev.preventDefault();
     if(r.token)setToken(r.token);
     ev.target.reset();
     showMsg("Senha trocada. 🔑 Use a nova senha no próximo login.");
+    if(me&&me.must_change_password)location.reload();
   }catch(e){showMsg(e.message,false)}});
 $("#search").addEventListener("input",e=>renderCustomers(e.target.value.trim().toLowerCase()));
 $("#refreshBtn").addEventListener("click",()=>{refresh();toast("Atualizado. ↻")});
 (async()=>{if(!getToken()){location.href="/";return}
   try{me=await api("/api/auth/me")}catch{setToken("");location.href="/";return}
   $("#who").textContent=`${me.username} · ${me.role==="superadmin"?"ADM geral (dono do sistema)":me.role==="admin"?"Dono/ADM da loja":"Caixa"}`;
+  renderRecoveryEmail();
+  if(me.must_change_password){
+    // Senha temporária: só trocar a senha (e cadastrar o e-mail
+    // depois); o resto do painel abre após a troca.
+    $("#mustChangeCard").classList.remove("hidden");
+    ["#kpiGrid","#opsGrid","#customersCard","#superCard","#recoveryEmailCard"]
+      .forEach(id=>$(id).classList.add("hidden"));
+    $("#passwordCard").scrollIntoView();
+    return;
+  }
   if((me.role==="admin"||me.role==="superadmin")&&me.business_id){
     // Logomarca visível só para quem pode trocar: o ADM da própria
     // loja. ADM geral sem loja vinculada não vê o cartão, porque

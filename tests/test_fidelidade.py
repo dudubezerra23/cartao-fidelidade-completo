@@ -2752,3 +2752,257 @@ def test_geocodificacao_nominatim_formato_e_erros():
                 lambda request: httpx.Response(503, text="fora")))
     assert normalize_address("  Rua  São José, 10 ") == \
         "rua sao jose, 10"
+
+
+# ---------- recuperação de senha (código por e-mail + ADM geral) ----------
+
+def _smtp_settings(tmp_path, **overrides):
+    values = dict(smtp_host="smtp.exemplo.com", smtp_port=587,
+                  smtp_username="sistema@exemplo.com",
+                  smtp_password="senha-de-app-de-teste",
+                  smtp_from="sistema@exemplo.com")
+    values.update(overrides)
+    return make_settings(tmp_path, **values)
+
+
+def _capture_emails(monkeypatch):
+    sent = []
+
+    def fake_send(settings, to_email, code, store_name,
+                  purpose="esqueci_senha", valid_minutes=10):
+        sent.append({"to": to_email, "code": code,
+                     "store": store_name, "purpose": purpose,
+                     "valid_minutes": valid_minutes})
+
+    monkeypatch.setattr("app.main.send_recovery_code_email", fake_send)
+    return sent
+
+
+def test_recuperacao_por_email_codigo_troca_senha(tmp_path, monkeypatch):
+    sent = _capture_emails(monkeypatch)
+    client = TestClient(create_app(_smtp_settings(tmp_path)))
+    super_admin = login(client)
+    created = create_store(
+        client, super_admin,
+        admin_email="Dono@Pizzaria.com.br").json()
+    store_admin = login(client, "pizzariaze", "pizza12345")
+    me = client.get("/api/auth/me", headers=store_admin).json()
+    assert me["recovery_email"] == "dono@pizzaria.com.br"
+    assert me["email_recovery_ready"] is True
+    assert client.get("/health").json()["email_recovery_ready"] is True
+
+    # Pedir pelo usuário e pelo e-mail: resposta sempre genérica.
+    r = client.post("/api/auth/forgot-password",
+                    json={"identifier": "pizzariaze"})
+    assert r.status_code == 200 and r.json()["ok"] is True
+    assert len(sent) == 1 and sent[0]["to"] == "dono@pizzaria.com.br"
+    assert len(sent[0]["code"]) == 6 and sent[0]["code"].isdigit()
+    ghost = client.post("/api/auth/forgot-password",
+                        json={"identifier": "ninguem@exemplo.com"})
+    assert ghost.json() == r.json()  # não revela se a conta existe
+    assert len(sent) == 1
+
+    # Código errado não troca; o certo troca e mata a sessão antiga.
+    wrong = "000000" if sent[0]["code"] != "000000" else "111111"
+    bad = client.post("/api/auth/reset-password", json={
+        "identifier": "dono@pizzaria.com.br", "code": wrong,
+        "new_password": "nova-senha-123",
+        "confirm_password": "nova-senha-123"})
+    assert bad.status_code == 422
+    ok = client.post("/api/auth/reset-password", json={
+        "identifier": "pizzariaze", "code": sent[0]["code"],
+        "new_password": "nova-senha-123",
+        "confirm_password": "nova-senha-123"})
+    assert ok.status_code == 200, ok.text
+    assert client.get("/api/auth/me",
+                      headers=store_admin).status_code == 401
+    assert client.post("/api/auth/login", json={
+        "username": "pizzariaze",
+        "password": "pizza12345"}).status_code == 401
+    assert login(client, "pizzariaze", "nova-senha-123")
+    # Código é de uso único: reusar não troca de novo.
+    reuse = client.post("/api/auth/reset-password", json={
+        "identifier": "pizzariaze", "code": sent[0]["code"],
+        "new_password": "outra-senha-456",
+        "confirm_password": "outra-senha-456"})
+    assert reuse.status_code == 422
+    # A tela de login tem o caminho e o painel pede o e-mail.
+    assert "Esqueci minha senha" in client.get("/").text
+    assert "E-mail de recuperação" in client.get("/admin").text
+    assert created["admin_username"] == "pizzariaze"
+
+
+def test_codigo_expirado_e_limite_de_tentativas(tmp_path, monkeypatch):
+    sent = _capture_emails(monkeypatch)
+    client = TestClient(create_app(_smtp_settings(tmp_path)))
+    super_admin = login(client)
+    create_store(client, super_admin, admin_email="dono@pizzaria.com.br")
+    client.post("/api/auth/forgot-password",
+                json={"identifier": "pizzariaze"})
+    code = sent[-1]["code"]
+    # Expira o código direto no banco: nem o certo funciona.
+    raw = sqlite3.connect(tmp_path / "fidelidade.db")
+    raw.execute("UPDATE password_reset_codes SET expires_at=?",
+                ((datetime.now(timezone.utc)
+                  - timedelta(minutes=1)).isoformat(),))
+    raw.commit(); raw.close()
+    expired = client.post("/api/auth/reset-password", json={
+        "identifier": "pizzariaze", "code": code,
+        "new_password": "nova-senha-123",
+        "confirm_password": "nova-senha-123"})
+    assert expired.status_code == 422
+    # Código novo: 5 tentativas erradas queimam o código.
+    client.post("/api/auth/forgot-password",
+                json={"identifier": "pizzariaze"})
+    code = sent[-1]["code"]
+    wrong = "000000" if code != "000000" else "111111"
+    for _ in range(5):
+        assert client.post("/api/auth/reset-password", json={
+            "identifier": "pizzariaze", "code": wrong,
+            "new_password": "nova-senha-123",
+            "confirm_password": "nova-senha-123"}).status_code == 422
+    assert client.post("/api/auth/reset-password", json={
+        "identifier": "pizzariaze", "code": code,
+        "new_password": "nova-senha-123",
+        "confirm_password": "nova-senha-123"}).status_code == 422
+    # A senha original continua valendo.
+    assert login(client, "pizzariaze", "pizza12345")
+
+
+def test_sem_smtp_recuperacao_avisa_em_ativacao(client, monkeypatch):
+    sent = _capture_emails(monkeypatch)
+    super_admin = login(client)
+    create_store(client, super_admin, admin_email="dono@pizzaria.com.br")
+    r = client.post("/api/auth/forgot-password",
+                    json={"identifier": "pizzariaze"})
+    assert r.status_code == 200
+    assert r.json()["ok"] is False
+    assert "em ativação" in r.json()["message"]
+    assert "suporte" in r.json()["message"]
+    assert sent == []  # nada foi enviado
+    assert client.get("/health").json()["email_recovery_ready"] is False
+
+
+def test_adm_loja_altera_proprio_email_com_senha_atual(
+        tmp_path, monkeypatch):
+    _capture_emails(monkeypatch)
+    client = TestClient(create_app(_smtp_settings(tmp_path)))
+    super_admin = login(client)
+    create_store(client, super_admin)  # loja antiga, sem e-mail
+    store_admin = login(client, "pizzariaze", "pizza12345")
+    me = client.get("/api/auth/me", headers=store_admin).json()
+    assert me["recovery_email"] == ""
+    # Senha atual errada não altera; e-mail inválido também não.
+    assert client.put("/api/auth/recovery-email", headers=store_admin,
+                      json={"email": "dono@pizzaria.com.br",
+                            "current_password": "errada123"}
+                      ).status_code == 422
+    assert client.put("/api/auth/recovery-email", headers=store_admin,
+                      json={"email": "nao-e-email",
+                            "current_password": "pizza12345"}
+                      ).status_code == 422
+    ok = client.put("/api/auth/recovery-email", headers=store_admin,
+                    json={"email": "Dono@Pizzaria.com.br",
+                          "current_password": "pizza12345"})
+    assert ok.status_code == 200
+    assert ok.json()["recovery_email"] == "dono@pizzaria.com.br"
+    # Outra loja não usa o mesmo e-mail de recuperação.
+    create_store(client, super_admin, name="Barbearia X",
+                 slug="barbearia-x", admin_username="barbeariax",
+                 admin_password="barba12345")
+    other = login(client, "barbeariax", "barba12345")
+    assert client.put("/api/auth/recovery-email", headers=other,
+                      json={"email": "dono@pizzaria.com.br",
+                            "current_password": "barba12345"}
+                      ).status_code == 409
+
+
+def test_adm_geral_redefine_so_com_codigo_da_loja(tmp_path, monkeypatch):
+    sent = _capture_emails(monkeypatch)
+    client = TestClient(create_app(_smtp_settings(tmp_path)))
+    super_admin = login(client)
+    created = create_store(
+        client, super_admin, admin_email="dono@pizzaria.com.br").json()
+    store_admin = login(client, "pizzariaze", "pizza12345")
+    base = f"/api/super/businesses/{created['id']}/reset-admin-password"
+
+    # Sem pedir código, não redefine; ADM da loja e caixa levam 403.
+    assert client.post(base, headers=super_admin,
+                       json={"code": "123456"}).status_code == 422
+    assert client.post(base + "/request-code", headers=store_admin,
+                       json={}).status_code == 403
+    assert client.post(base, headers=store_admin,
+                       json={"code": "123456"}).status_code == 403
+
+    # ADM geral inicia: código vai para o e-mail DA LOJA.
+    r = client.post(base + "/request-code", headers=super_admin, json={})
+    assert r.status_code == 200, r.text
+    assert sent[-1]["to"] == "dono@pizzaria.com.br"
+    assert sent[-1]["purpose"] == "adm_geral"
+    code = sent[-1]["code"]
+
+    # Código errado: nada muda, senha atual e sessão seguem válidas.
+    wrong = "000000" if code != "000000" else "111111"
+    assert client.post(base, headers=super_admin,
+                       json={"code": wrong}).status_code == 422
+    assert client.get("/api/auth/me",
+                      headers=store_admin).status_code == 200
+    assert login(client, "pizzariaze", "pizza12345")
+
+    # Código certo (a loja passou para o ADM geral): gera a
+    # temporária uma única vez e mata as sessões antigas.
+    done = client.post(base, headers=super_admin, json={"code": code})
+    assert done.status_code == 200, done.text
+    temporary = done.json()["temporary_password"]
+    assert len(temporary) >= 12
+    assert client.get("/api/auth/me",
+                      headers=store_admin).status_code == 401
+    # Código consumido não gera outra temporária.
+    assert client.post(base, headers=super_admin,
+                       json={"code": code}).status_code == 422
+
+    # Primeiro login com a temporária: obrigado a trocar.
+    temp_login = client.post("/api/auth/login", json={
+        "username": "pizzariaze", "password": temporary})
+    assert temp_login.status_code == 200
+    assert temp_login.json()["must_change_password"] is True
+    temp_headers = {"Authorization":
+                    f"Bearer {temp_login.json()['token']}"}
+    assert client.get("/api/businesses",
+                      headers=temp_headers).status_code == 403
+    changed = client.post("/api/auth/change-password",
+                          headers=temp_headers, json={
+                              "current_password": temporary,
+                              "new_password": "senha-so-minha-1",
+                              "confirm_password": "senha-so-minha-1"})
+    assert changed.status_code == 200, changed.text
+    new_headers = {"Authorization":
+                   f"Bearer {changed.json()['token']}"}
+    assert client.get("/api/businesses",
+                      headers=new_headers).status_code == 200
+    assert login(client, "pizzariaze", "senha-so-minha-1")
+    # Auditoria registrada sem código nem senha.
+    raw = sqlite3.connect(tmp_path / "fidelidade.db")
+    actions = [row[0] for row in raw.execute(
+        "SELECT action FROM audit_logs")]
+    assert "adm_geral_redefiniu_senha_loja" in actions
+    dump = str(raw.execute("SELECT * FROM audit_logs").fetchall())
+    assert temporary not in dump and code not in dump
+
+
+def test_adm_geral_loja_sem_email_nao_redefine(tmp_path, monkeypatch):
+    sent = _capture_emails(monkeypatch)
+    client = TestClient(create_app(_smtp_settings(tmp_path)))
+    super_admin = login(client)
+    created = create_store(client, super_admin).json()  # sem e-mail
+    base = f"/api/super/businesses/{created['id']}/reset-admin-password"
+    r = client.post(base + "/request-code", headers=super_admin, json={})
+    assert r.status_code == 422
+    assert "e-mail de recuperação" in r.json()["detail"]
+    assert sent == []
+    # E sem SMTP, mesmo com e-mail, explica e não redefine.
+    client2 = TestClient(create_app(make_settings(tmp_path)))
+    super2 = login(client2)
+    stores = client2.get("/api/super/businesses", headers=super2).json()
+    store = next(b for b in stores if b["id"] == created["id"])
+    assert store["admin_has_recovery_email"] is False

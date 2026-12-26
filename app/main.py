@@ -9,6 +9,7 @@ import io
 import json
 import logging
 import re
+import secrets
 import threading
 from types import SimpleNamespace
 from datetime import datetime, timedelta, timezone
@@ -27,9 +28,11 @@ from .crypto import (blind_index, configure_crypto, normalize_name,
                      normalize_phone)
 from .geocoding import (GeocodeNotFound, GeocodeUnavailable,
                         geocode_address, normalize_address)
+from .mailer import (EmailNotConfigured, EmailSendFailed,
+                     send_recovery_code_email)
 from .models import (AdminAlert, AuditLog, Base, Business, Customer,
                      CustomerEditRequest, GeocodeCache, PassDevice,
-                     PointEvent, User)
+                     PasswordResetCode, PointEvent, User)
 from .push import notify_devices
 from .security import (create_token, decode_token, hash_password,
                        hash_token, new_auth_token, new_card_code,
@@ -80,6 +83,63 @@ class LoginIn(BaseModel):
     password: str
 
 
+# Recuperação de senha por código de 6 dígitos no e-mail
+# cadastrado da loja: validade curta, uso único, poucas
+# tentativas erradas e limite de pedidos por conta/IP.
+RESET_CODE_MINUTES = 10
+RESET_CODE_MAX_ATTEMPTS = 5
+RESET_REQUEST_MAX = 5          # pedidos por conta/IP na janela
+RESET_REQUEST_WINDOW = timedelta(hours=1)
+_reset_requests: dict[str, list[datetime]] = {}
+_reset_requests_lock = threading.Lock()
+
+
+def _reset_request_allowed(key: str) -> bool:
+    now = datetime.now(timezone.utc)
+    with _reset_requests_lock:
+        recent = [t for t in _reset_requests.get(key, [])
+                  if now - t < RESET_REQUEST_WINDOW]
+        if len(recent) >= RESET_REQUEST_MAX:
+            _reset_requests[key] = recent
+            return False
+        recent.append(now)
+        _reset_requests[key] = recent
+        return True
+
+
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+def normalize_email(value: str | None) -> str:
+    return (value or "").strip().lower()
+
+
+def valid_email(value: str) -> bool:
+    return bool(EMAIL_RE.match(value)) and len(value) <= 254
+
+
+class ForgotPasswordIn(BaseModel):
+    # Usuário do painel OU e-mail cadastrado da loja.
+    identifier: str = Field(min_length=3, max_length=254)
+
+
+class ResetPasswordIn(BaseModel):
+    identifier: str = Field(min_length=3, max_length=254)
+    code: str = Field(min_length=6, max_length=6)
+    new_password: str
+    confirm_password: str
+
+
+class RecoveryEmailIn(BaseModel):
+    email: str = Field(default="", max_length=254)
+    current_password: str
+
+
+class SuperResetCodeIn(BaseModel):
+    # Código que a loja recebeu no e-mail e passou ao ADM geral.
+    code: str = Field(min_length=6, max_length=6)
+
+
 class BusinessIn(BaseModel):
     name: str
     slug: str | None = None
@@ -110,6 +170,10 @@ class SuperBusinessIn(BusinessIn):
     """Cadastro de loja nova pelo ADM geral, já com o ADM da loja."""
     admin_username: str = Field(min_length=3, max_length=60)
     admin_password: str = Field(min_length=8, max_length=200)
+    # E-mail do dono/ADM da loja para recuperação de senha
+    # (a tela pede; a API aceita vazio por compatibilidade e o
+    # painel avisa para cadastrar depois).
+    admin_email: str = Field(default="", max_length=254)
 
 
 class ActiveIn(BaseModel):
@@ -177,6 +241,7 @@ class UserIn(BaseModel):
     password: str = Field(min_length=8)
     role: str = "caixa"
     business_id: int | None = None
+    email: str = Field(default="", max_length=254)
 
 
 def _slugify(text: str) -> str:
@@ -819,11 +884,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # "pv") continuam valendo até a primeira troca de senha.
     if _insp.has_table("users"):
         _existing = {c["name"] for c in _insp.get_columns("users")}
-        if "password_version" not in _existing:
-            with engine.begin() as _conn:
-                _conn.execute(_text(
-                    "ALTER TABLE users ADD COLUMN password_version "
-                    "INTEGER DEFAULT 1"))
+        with engine.begin() as _conn:
+            for _name, _type in [
+                    ("password_version", "INTEGER DEFAULT 1"),
+                    # Recuperação de senha (aditivas): lojas
+                    # existentes começam sem e-mail cadastrado e
+                    # o painel avisa para cadastrar, sem travar.
+                    ("recovery_email", "TEXT"),
+                    ("recovery_email_hash", "VARCHAR(64)"),
+                    ("must_change_password", "BOOLEAN DEFAULT FALSE")]:
+                if _name not in _existing:
+                    _conn.execute(_text(
+                        f"ALTER TABLE users ADD COLUMN {_name} {_type}"))
     session_factory = sessionmaker(bind=engine, autoflush=False,
                                    expire_on_commit=False)
 
@@ -945,7 +1017,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         with session_factory() as db:
             yield db
 
-    def current_user(authorization: str | None = Header(default=None),
+    def current_user(request: Request,
+                     authorization: str | None = Header(default=None),
                      db: Session = Depends(get_db)) -> User:
         if not authorization or not authorization.startswith("Bearer "):
             raise HTTPException(401, "faça login")
@@ -970,6 +1043,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 raise HTTPException(
                     403, "esta loja foi desativada pelo administrador "
                          "do sistema")
+        # Senha temporária (redefinição pelo ADM geral): no
+        # primeiro login a pessoa só consegue ver quem é e trocar
+        # a senha por uma só dela; o resto do painel espera.
+        if user.must_change_password and request.url.path not in {
+                "/api/auth/me", "/api/auth/change-password"}:
+            raise HTTPException(
+                403, "troque a senha temporária por uma senha sua "
+                     "para continuar")
         return user
 
     def is_super(user: User) -> bool:
@@ -1011,6 +1092,93 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     def audit(db, actor, action, detail=None):
         db.add(AuditLog(actor=actor, action=action, detail=detail))
+
+    # ---------- recuperação de senha ----------
+    def find_user_by_identifier(db, identifier: str) -> User | None:
+        """Acha o login pelo usuário OU pelo e-mail de recuperação,
+        sem revelar para fora se a conta existe."""
+        ident = (identifier or "").strip()
+        if not ident:
+            return None
+        user = db.scalar(select(User).where(
+            User.username_hash == blind_index(ident, "username")))
+        if user is None and "@" in ident:
+            user = db.scalar(select(User).where(
+                User.recovery_email_hash == blind_index(
+                    normalize_email(ident), "email")))
+        return user
+
+    def issue_reset_code(db, user: User, purpose: str) -> str:
+        """Gera o código de 6 dígitos, guarda só o hash e invalida
+        os códigos anteriores ainda não usados deste caminho."""
+        for old in db.scalars(select(PasswordResetCode).where(
+                PasswordResetCode.user_id == user.id,
+                PasswordResetCode.purpose == purpose,
+                PasswordResetCode.used_at.is_(None))).all():
+            old.used_at = datetime.now(timezone.utc)
+        code = f"{secrets.randbelow(1_000_000):06d}"
+        db.add(PasswordResetCode(
+            user_id=user.id, purpose=purpose,
+            code_hash=hash_token(f"{user.id}:{purpose}:{code}"),
+            expires_at=datetime.now(timezone.utc)
+            + timedelta(minutes=RESET_CODE_MINUTES)))
+        db.commit()
+        return code
+
+    def check_reset_code(db, user: User, purpose: str,
+                         code: str) -> bool:
+        """Confere o código: validade curta, uso único e limite de
+        tentativas erradas. Código certo é consumido na hora."""
+        row = db.scalar(select(PasswordResetCode).where(
+            PasswordResetCode.user_id == user.id,
+            PasswordResetCode.purpose == purpose,
+            PasswordResetCode.used_at.is_(None))
+            .order_by(PasswordResetCode.id.desc()))
+        if row is None:
+            return False
+        now = datetime.now(timezone.utc)
+        expires = row.expires_at
+        if expires.tzinfo is None:
+            expires = expires.replace(tzinfo=timezone.utc)
+        if now > expires or row.attempts >= RESET_CODE_MAX_ATTEMPTS:
+            row.used_at = now
+            db.commit()
+            return False
+        expected = hash_token(f"{user.id}:{purpose}:{(code or '').strip()}")
+        if not secrets.compare_digest(expected, row.code_hash):
+            row.attempts = (row.attempts or 0) + 1
+            if row.attempts >= RESET_CODE_MAX_ATTEMPTS:
+                row.used_at = now
+            db.commit()
+            return False
+        row.used_at = now
+        db.commit()
+        return True
+
+    def send_code_to_user(db, user: User, purpose: str) -> None:
+        """Envia o código ao e-mail cadastrado. Levanta
+        EmailNotConfigured/EmailSendFailed sem vazar nada."""
+        business = db.get(Business, user.business_id) \
+            if user.business_id else None
+        code = issue_reset_code(db, user, purpose)
+        send_recovery_code_email(
+            settings, user.recovery_email, code,
+            business.name if business else None,
+            purpose=purpose, valid_minutes=RESET_CODE_MINUTES)
+
+    def validate_new_password(new_password: str,
+                              confirm_password: str,
+                              current_password: str | None = None):
+        if len(new_password) < 8:
+            raise HTTPException(
+                422, "a nova senha precisa de pelo menos 8 caracteres")
+        if new_password != confirm_password:
+            raise HTTPException(
+                422, "a confirmação não é igual à nova senha")
+        if current_password is not None \
+                and new_password == current_password:
+            raise HTTPException(
+                422, "a nova senha precisa ser diferente da atual")
 
     def base_url(request: Request) -> str:
         return settings.public_base_url or str(request.base_url).rstrip("/")
@@ -1264,6 +1432,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 # arquivo_invalido, sem_client_email, sem_private_key
                 # ou chave_invalida. None quando pronto.
                 "google_wallet_reason": google_reason,
+                # Recuperação de senha por e-mail: só diz se o
+                # envio (SMTP) está configurado, sem nenhum dado.
+                "email_recovery_ready": settings.smtp_ready,
                 "counts": {
                     "businesses": db.scalar(select(func.count(Business.id))),
                     "customers": db.scalar(select(func.count(Customer.id))),
@@ -1289,12 +1460,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                       user.password_version or 1),
                 "username": user.username, "role": user.role,
                 "is_super_admin": user.role == "superadmin",
+                "must_change_password": bool(user.must_change_password),
                 "business_id": user.business_id}
 
     @app.get("/api/auth/me")
     def me(user: User = Depends(current_user)):
         return {"id": user.id, "username": user.username, "role": user.role,
                 "is_super_admin": user.role == "superadmin",
+                "recovery_email": user.recovery_email or "",
+                "must_change_password": bool(user.must_change_password),
+                "email_recovery_ready": settings.smtp_ready,
                 "business_id": user.business_id}
 
     @app.post("/api/auth/change-password")
@@ -1307,17 +1482,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         outra pessoa por aqui: não há campo de usuário-alvo."""
         if not verify_password(data.current_password, user.password_hash):
             raise HTTPException(422, "senha atual incorreta")
-        if len(data.new_password) < 8:
-            raise HTTPException(
-                422, "a nova senha precisa de pelo menos 8 caracteres")
-        if data.new_password != data.confirm_password:
-            raise HTTPException(
-                422, "a confirmação não é igual à nova senha")
-        if data.new_password == data.current_password:
-            raise HTTPException(
-                422, "a nova senha precisa ser diferente da atual")
+        validate_new_password(data.new_password, data.confirm_password,
+                              data.current_password)
         user.password_hash = hash_password(data.new_password)
         user.password_version = (user.password_version or 1) + 1
+        user.must_change_password = False
         audit(db, user.username, "trocar_propria_senha")
         db.commit()
         # Devolve token novo para esta sessão continuar logada; as
@@ -1326,6 +1495,93 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "token": create_token(user.id, user.username, user.role,
                                       user.business_id, settings.secret_key,
                                       user.password_version)}
+
+    GENERIC_RESET_MESSAGE = (
+        "Se houver um cadastro com esses dados e um e-mail de "
+        "recuperação, o código de 6 dígitos foi enviado para "
+        "esse e-mail. Ele vale por 10 minutos.")
+
+    @app.post("/api/auth/forgot-password")
+    def forgot_password(data: ForgotPasswordIn, request: Request,
+                        db: Session = Depends(get_db)):
+        """Esqueci minha senha: envia o código ao e-mail cadastrado.
+
+        A resposta é sempre a mesma, exista a conta ou não, para
+        ninguém descobrir quais usuários/e-mails têm cadastro.
+        Sem o envio de e-mail configurado, a tela explica que a
+        recuperação está em ativação e orienta falar com o
+        suporte — também sem revelar se a conta existe."""
+        if not settings.smtp_ready:
+            return {"ok": False, "email_recovery_ready": False,
+                    "message": "A recuperação de senha por e-mail "
+                               "ainda está em ativação. Fale com o "
+                               "suporte do sistema para redefinir "
+                               "a sua senha."}
+        client_ip = request.client.host if request.client else "?"
+        allowed = _reset_request_allowed(f"ip:{client_ip}")
+        user = find_user_by_identifier(db, data.identifier)
+        if user is not None:
+            allowed = _reset_request_allowed(f"user:{user.id}") \
+                and allowed
+        if allowed and user is not None and user.active \
+                and user.recovery_email:
+            try:
+                send_code_to_user(db, user, "esqueci_senha")
+                audit(db, user.username, "pediu_codigo_recuperacao")
+                db.commit()
+            except (EmailNotConfigured, EmailSendFailed):
+                logger.warning("falha ao enviar código de recuperação")
+        return {"ok": True, "email_recovery_ready": True,
+                "message": GENERIC_RESET_MESSAGE}
+
+    @app.post("/api/auth/reset-password")
+    def reset_password(data: ResetPasswordIn,
+                       db: Session = Depends(get_db)):
+        """Troca a senha com o código recebido no e-mail."""
+        validate_new_password(data.new_password, data.confirm_password)
+        user = find_user_by_identifier(db, data.identifier)
+        if user is None or not user.active or not check_reset_code(
+                db, user, "esqueci_senha", data.code):
+            raise HTTPException(
+                422, "código inválido ou expirado. Confira o "
+                     "código do e-mail ou peça um novo.")
+        user.password_hash = hash_password(data.new_password)
+        user.password_version = (user.password_version or 1) + 1
+        user.must_change_password = False
+        audit(db, user.username, "redefiniu_senha_por_email")
+        db.commit()
+        return {"ok": True,
+                "message": "Senha redefinida. 🔑 Entre com a "
+                           "senha nova."}
+
+    @app.put("/api/auth/recovery-email")
+    def set_recovery_email(data: RecoveryEmailIn,
+                           db: Session = Depends(get_db),
+                           user: User = Depends(current_user)):
+        """O dono/ADM da loja vê e altera o próprio e-mail de
+        recuperação, confirmando a senha atual. E-mail vazio
+        remove o cadastro (a recuperação volta a ser só pelo
+        ADM geral, quando o envio estiver ativo)."""
+        if not verify_password(data.current_password,
+                               user.password_hash):
+            raise HTTPException(422, "senha atual incorreta")
+        email = normalize_email(data.email)
+        if email and not valid_email(email):
+            raise HTTPException(
+                422, "informe um e-mail válido, ex.: "
+                     "loja@exemplo.com")
+        if email:
+            other = db.scalar(select(User).where(
+                User.recovery_email_hash == blind_index(email, "email"),
+                User.id != user.id))
+            if other is not None:
+                raise HTTPException(
+                    409, "este e-mail já é o e-mail de recuperação "
+                         "de outro login")
+        user.recovery_email = email or None
+        audit(db, user.username, "alterou_email_recuperacao")
+        db.commit()
+        return {"ok": True, "recovery_email": user.recovery_email or ""}
 
     @app.post("/api/users", status_code=201)
     def create_user(data: UserIn, db: Session = Depends(get_db),
@@ -1353,9 +1609,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if db.scalar(select(User).where(
                 User.username_hash == blind_index(username, "username"))):
             raise HTTPException(409, "usuário já existe")
+        email = normalize_email(data.email)
+        if email and not valid_email(email):
+            raise HTTPException(422, "informe um e-mail válido")
+        if email and db.scalar(select(User).where(
+                User.recovery_email_hash
+                == blind_index(email, "email"))):
+            raise HTTPException(
+                409, "este e-mail já é o e-mail de recuperação "
+                     "de outro login")
         user = User(username=username,
                     password_hash=hash_password(data.password),
-                    role=data.role, business_id=business_id)
+                    role=data.role, business_id=business_id,
+                    recovery_email=email or None)
         db.add(user)
         audit(db, admin.username, "criar_usuario", username)
         db.commit()
@@ -1425,7 +1691,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         rows = db.scalars(select(Business).order_by(Business.name)).all()
         result = []
         for b in rows:
+            store_admin = db.scalar(select(User).where(
+                User.business_id == b.id, User.role == "admin")
+                .order_by(User.id))
             result.append({**business_payload(b),
+                           "admin_username": store_admin.username
+                           if store_admin else None,
+                           "admin_has_recovery_email": bool(
+                               store_admin
+                               and store_admin.recovery_email),
                            "customers": db.scalar(select(
                                func.count(Customer.id)).where(
                                Customer.business_id == b.id)) or 0,
@@ -1458,8 +1732,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(
                 409, "já existe usuário com esse nome; escolha outro "
                      "usuário para o ADM da loja")
+        admin_email = normalize_email(data.admin_email)
+        if admin_email and not valid_email(admin_email):
+            raise HTTPException(
+                422, "informe um e-mail válido para o ADM da loja "
+                     "(é para ele que vai o código se a loja "
+                     "esquecer a senha)")
+        if admin_email and db.scalar(select(User).where(
+                User.recovery_email_hash
+                == blind_index(admin_email, "email"))):
+            raise HTTPException(
+                409, "este e-mail já é o e-mail de recuperação "
+                     "de outro login")
         fields = data.model_dump(exclude={"admin_username",
                                           "admin_password",
+                                          "admin_email",
                                           "theme_primary",
                                           "theme_background"})
         fields["name"] = name
@@ -1475,7 +1762,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         db.flush()
         store_admin = User(username=admin_username,
                            password_hash=hash_password(data.admin_password),
-                           role="admin", business_id=business.id)
+                           role="admin", business_id=business.id,
+                           recovery_email=admin_email or None)
         db.add(store_admin)
         audit(db, admin.username, "criar_loja_com_adm",
               f"{business.name} ({business.slug})")
@@ -1500,6 +1788,98 @@ def create_app(settings: Settings | None = None) -> FastAPI:
               business.name)
         db.commit()
         return business_payload(business)
+
+    def store_admin_or_422(db, business_id: int) -> tuple[Business, User]:
+        business = db.get(Business, business_id)
+        if business is None:
+            raise HTTPException(404, "loja não encontrada")
+        store_admin = db.scalar(select(User).where(
+            User.business_id == business.id, User.role == "admin")
+            .order_by(User.id))
+        if store_admin is None:
+            raise HTTPException(
+                422, "esta loja não tem um ADM cadastrado para "
+                     "redefinir a senha")
+        return business, store_admin
+
+    @app.post("/api/super/businesses/{business_id}"
+              "/reset-admin-password/request-code")
+    def super_request_reset_code(
+            business_id: int, request: Request,
+            db: Session = Depends(get_db),
+            admin: User = Depends(require_superadmin)):
+        """ADM geral inicia a redefinição: o código de 6 dígitos
+        vai para o e-mail cadastrado DA LOJA. A senha temporária
+        só é gerada depois que a loja informa o código recebido
+        (provando que é ela). Sem código certo, nada muda."""
+        business, store_admin = store_admin_or_422(db, business_id)
+        if not store_admin.recovery_email:
+            raise HTTPException(
+                422, f"a loja {business.name} ainda não tem e-mail "
+                     "de recuperação cadastrado. Peça para o dono "
+                     "cadastrar o e-mail no painel dele (seção "
+                     "E-mail de recuperação) e tente de novo.")
+        if not settings.smtp_ready:
+            raise HTTPException(
+                503, "o envio de e-mail ainda está em ativação, "
+                     "então o código não pode ser enviado agora. "
+                     "Ative o SMTP nas variáveis de ambiente do "
+                     "servidor (ver README) e tente de novo.")
+        client_ip = request.client.host if request.client else "?"
+        if not _reset_request_allowed(f"ip:{client_ip}") or \
+                not _reset_request_allowed(f"user:{store_admin.id}"):
+            raise HTTPException(
+                429, "muitos pedidos de código seguidos. Aguarde "
+                     "um pouco e tente de novo.")
+        try:
+            send_code_to_user(db, store_admin, "adm_geral")
+        except (EmailNotConfigured, EmailSendFailed):
+            raise HTTPException(
+                503, "não consegui enviar o código agora. Confira "
+                     "a configuração de e-mail do servidor e "
+                     "tente de novo.")
+        audit(db, admin.username, "adm_geral_pediu_codigo_redefinicao",
+              f"{business.name} ({business.slug})")
+        db.commit()
+        return {"ok": True,
+                "message": f"Código enviado para o e-mail "
+                           f"cadastrado da loja {business.name}. "
+                           "Peça para a loja te passar o código "
+                           "(vale por 10 minutos) e informe aqui "
+                           "para gerar a senha temporária."}
+
+    @app.post("/api/super/businesses/{business_id}"
+              "/reset-admin-password")
+    def super_reset_admin_password(
+            business_id: int, data: SuperResetCodeIn,
+            db: Session = Depends(get_db),
+            admin: User = Depends(require_superadmin)):
+        """Com o código certo da loja, gera a senha temporária do
+        ADM dela, mostrada uma única vez. No primeiro login ele é
+        obrigado a trocar por uma senha só dele e as sessões
+        antigas param de valer. Código errado: nada muda."""
+        business, store_admin = store_admin_or_422(db, business_id)
+        if not check_reset_code(db, store_admin, "adm_geral",
+                                data.code):
+            raise HTTPException(
+                422, "código inválido ou expirado. Nada foi "
+                     "alterado: a senha atual da loja continua "
+                     "valendo. Confira o código com a loja ou "
+                     "peça um novo.")
+        alphabet = "ABCDEFGHJKMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789"
+        temporary = "".join(secrets.choice(alphabet) for _ in range(12))
+        store_admin.password_hash = hash_password(temporary)
+        store_admin.password_version = \
+            (store_admin.password_version or 1) + 1
+        store_admin.must_change_password = True
+        audit(db, admin.username, "adm_geral_redefiniu_senha_loja",
+              f"{business.name} ({business.slug})")
+        db.commit()
+        return {"ok": True, "username": store_admin.username,
+                "temporary_password": temporary,
+                "message": "Senha temporária gerada. Entregue ao "
+                           "dono da loja: no primeiro login ele "
+                           "troca por uma senha só dele."}
 
     @app.delete("/api/super/businesses/{business_id}")
     def super_delete_business(business_id: int, data: DeleteBusinessIn,
@@ -1547,6 +1927,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # só perde o vínculo com a loja excluída.
         for linked in db.scalars(select(User).where(
                 User.business_id == business.id)).all():
+            db.execute(delete(PasswordResetCode).where(
+                PasswordResetCode.user_id == linked.id))
             if linked.role == "superadmin":
                 linked.business_id = None
             else:

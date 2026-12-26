@@ -33,6 +33,18 @@ class User(Base):
     password_version: Mapped[int] = mapped_column(Integer, default=1)
     role: Mapped[str] = mapped_column(
         String(20), default="caixa")  # superadmin|admin|caixa
+    # E-mail de recuperação de senha do dono/ADM da loja
+    # (criptografado, como os outros dados pessoais; o índice
+    # cego permite achar a conta pelo e-mail sem texto puro).
+    # Sem e-mail, a recuperação é só pelo ADM geral.
+    recovery_email: Mapped[str | None] = mapped_column(
+        EncryptedText, nullable=True)
+    recovery_email_hash: Mapped[str | None] = mapped_column(
+        String(64), unique=True, index=True, nullable=True)
+    # Senha temporária gerada pelo ADM geral: no primeiro login
+    # a pessoa é obrigada a trocar por uma senha só dela.
+    must_change_password: Mapped[bool] = mapped_column(
+        Boolean, default=False)
     business_id: Mapped[int | None] = mapped_column(
         ForeignKey("businesses.id"), nullable=True)
     active: Mapped[bool] = mapped_column(Boolean, default=True)
@@ -243,9 +255,37 @@ class AuditLog(Base):
         DateTime(timezone=True), default=utcnow, index=True)
 
 
+class PasswordResetCode(Base):
+    """Código de 6 dígitos enviado ao e-mail cadastrado da loja.
+
+    Vale para os dois caminhos de recuperação: "esqueci minha
+    senha" na tela de login e a redefinição iniciada pelo ADM
+    geral (que só gera a senha temporária depois que a loja
+    informa o código recebido, provando que é ela). O código
+    fica guardado só como hash, expira em poucos minutos, é de
+    uso único e aceita poucas tentativas erradas.
+    """
+    __tablename__ = "password_reset_codes"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id"), index=True)
+    # esqueci_senha | adm_geral
+    purpose: Mapped[str] = mapped_column(String(20), index=True)
+    code_hash: Mapped[str] = mapped_column(String(64))
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    used_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, index=True)
+
+
 def _fill_hashes(mapper, connection, target) -> None:
     if hasattr(target, "username"):
         target.username_hash = blind_index(target.username, "username")
+        email = (target.recovery_email or "").strip().lower()
+        target.recovery_email_hash = blind_index(email, "email") \
+            if email else None
     if hasattr(target, "phone"):
         # Telefone e nome comparáveis: o mesmo cadastro é
         # reconhecido com ou sem +55, parênteses, acento e caixa.

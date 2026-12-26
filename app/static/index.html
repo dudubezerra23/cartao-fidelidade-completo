@@ -1,6 +1,6 @@
 <!doctype html><html lang="pt-BR"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Cartão Fidelidade Wallet — Entrar</title><link rel="icon" type="image/svg+xml" href="/static/favicon.svg?v=2026-12-25-icone-aba"><link rel="apple-touch-icon" href="/static/favicon.png?v=2026-12-25-icone-aba"><link rel="stylesheet" href="/static/app.css?v=2026-12-26-localizacao-endereco"></head>
+<title>Cartão Fidelidade Wallet — Entrar</title><link rel="icon" type="image/svg+xml" href="/static/favicon.svg?v=2026-12-25-icone-aba"><link rel="apple-touch-icon" href="/static/favicon.png?v=2026-12-25-icone-aba"><link rel="stylesheet" href="/static/app.css?v=2026-12-26-recuperacao-senha"></head>
 <body><main class="narrow" style="margin-top:6vh">
 <div class="brand" style="justify-content:center;text-align:center"><div>
 <div class="logo" style="margin:0 auto 10px">⭐</div><h1>Cartão Fidelidade Wallet</h1>
@@ -11,11 +11,36 @@
 <label>Usuário<input name="username" required autocomplete="username" autofocus></label>
 <label>Senha<input name="password" type="password" required autocomplete="current-password"></label>
 <button class="primary" style="justify-content:center">Entrar →</button></form>
+<p style="margin-top:10px"><button type="button" id="forgotToggle">Esqueci minha senha</button></p>
+<div id="forgotBox" class="hidden">
+<p class="sub">Informe seu usuário ou o e-mail cadastrado da loja: enviamos um código de 6 dígitos para esse e-mail e você cria uma senha nova.</p>
+<form id="forgotForm" class="stack" style="margin-top:10px">
+<label>Usuário ou e-mail da loja<input name="identifier" required autocomplete="username" placeholder="Ex.: pizzariaze ou loja@exemplo.com"></label>
+<button style="justify-content:center">Enviar código para o e-mail</button></form>
+<form id="resetForm" class="stack hidden" style="margin-top:14px">
+<label>Código de 6 dígitos do e-mail<input name="code" required inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="000000"></label>
+<label>Nova senha<input name="new_password" type="password" required minlength="8" autocomplete="new-password" placeholder="Mínimo 8 caracteres"></label>
+<label>Confirmar nova senha<input name="confirm_password" type="password" required minlength="8" autocomplete="new-password"></label>
+<button class="primary" style="justify-content:center">Criar senha nova</button></form>
+</div>
 <p class="msg" id="msg"></p>
 <small>Cliente? Leia o QR Code no caixa da loja para pegar seu cartão.</small></section>
-</main><script src="/static/app.js?v=2026-12-26-localizacao-endereco"></script><script>
+</main><script src="/static/app.js?v=2026-12-26-recuperacao-senha"></script><script>
 if(getToken())api("/api/auth/me").then(()=>location.href="/admin").catch(()=>setToken(""));
+function say(t,ok){$("#msg").textContent=t;$("#msg").className="msg "+(ok?"ok":"bad")}
 $("#loginForm").addEventListener("submit",async ev=>{ev.preventDefault();
 try{const d=await api("/api/auth/login",{method:"POST",body:JSON.stringify(Object.fromEntries(new FormData(ev.target)))});
-setToken(d.token);location.href="/admin"}catch(e){$("#msg").textContent=e.message;$("#msg").className="msg bad"}});
+setToken(d.token);location.href="/admin"}catch(e){say(e.message,false)}});
+$("#forgotToggle").addEventListener("click",()=>{$("#forgotBox").classList.toggle("hidden")});
+$("#forgotForm").addEventListener("submit",async ev=>{ev.preventDefault();
+try{const d=await api("/api/auth/forgot-password",{method:"POST",body:JSON.stringify(Object.fromEntries(new FormData(ev.target)))});
+say(d.message,d.ok);if(d.ok)$("#resetForm").classList.remove("hidden")}catch(e){say(e.message,false)}});
+$("#resetForm").addEventListener("submit",async ev=>{ev.preventDefault();
+const body=Object.fromEntries(new FormData(ev.target));
+body.identifier=$("#forgotForm").identifier.value.trim();
+if(body.new_password!==body.confirm_password){say("A confirmação não é igual à nova senha.",false);return}
+try{const d=await api("/api/auth/reset-password",{method:"POST",body:JSON.stringify(body)});
+say(d.message,true);$("#resetForm").classList.add("hidden");$("#forgotBox").classList.add("hidden");
+$("#loginForm").username.value=body.identifier.includes("@")?"":body.identifier;
+$("#loginForm").password.focus()}catch(e){say(e.message,false)}});
 </script></body></html>

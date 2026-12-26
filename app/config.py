@@ -171,6 +171,34 @@ class Settings:
     geocoder_user_agent: str = field(default_factory=lambda: os.getenv(
         "GEOCODER_USER_AGENT", "").strip())
 
+    # ---- Recuperação de senha por e-mail (SMTP)
+    # O código de 6 dígitos sai por um servidor SMTP configurado
+    # SÓ por variáveis de ambiente (a senha vai no Render, nunca
+    # no código, no GitHub ou em chat). Sem SMTP_HOST/SMTP_FROM,
+    # a recuperação por e-mail fica "em ativação" e a tela
+    # orienta falar com o suporte (ADM geral redefine com o
+    # mesmo código assim que o envio estiver ativo).
+    smtp_host: str = field(default_factory=lambda: os.getenv(
+        "SMTP_HOST", "").strip())
+    smtp_port: int = field(default_factory=lambda: int(
+        os.getenv("SMTP_PORT", "587") or 587))
+    smtp_username: str = field(default_factory=lambda: os.getenv(
+        "SMTP_USERNAME", "").strip())
+    smtp_password: str = field(default_factory=lambda: os.getenv(
+        "SMTP_PASSWORD", ""))
+    smtp_from: str = field(default_factory=lambda: os.getenv(
+        "SMTP_FROM", "").strip())
+    smtp_from_name: str = field(default_factory=lambda: os.getenv(
+        "SMTP_FROM_NAME", "Cartão Fidelidade").strip())
+    # TLS (STARTTLS) na porta 587; na 465 o SSL é implícito.
+    # SMTP_USE_TLS=0 só para servidor local de teste.
+    smtp_use_tls: bool = field(default_factory=lambda: os.getenv(
+        "SMTP_USE_TLS", "1").strip().lower() not in {"0", "false", "nao"})
+
+    @property
+    def smtp_ready(self) -> bool:
+        return bool(self.smtp_host and self.smtp_from)
+
     def geocoder_agent(self) -> str:
         """User-Agent identificado que a política do Nominatim
         pede: nome do sistema + endereço público dele."""
