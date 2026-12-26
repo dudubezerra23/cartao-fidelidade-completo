@@ -2096,7 +2096,7 @@ def test_cores_automaticas_da_logomarca_e_ajuste_manual(client, tmp_path):
 def test_menu_unico_no_topo_do_painel(client):
     html = client.get("/admin").text
     # Um menu só no lugar dos botões soltos: Atualizar, Logomarca,
-    # Design e cores e Sair dentro dele.
+    # Design e cores, Baixar lista de clientes e Sair dentro dele.
     assert 'id="menuBtn"' in html and "☰ Menu" in html
     assert 'id="menuPanel"' in html and 'role="menu"' in html
     assert 'aria-haspopup="menu"' in html
@@ -2104,22 +2104,35 @@ def test_menu_unico_no_topo_do_painel(client):
     for item in ('id="refreshBtn"', "↻ Atualizar",
                  'id="logoMenuBtn"', "🖼 Logomarca",
                  'id="designMenuBtn"', "🎨 Design e cores",
+                 'id="exportCustomersBtn"', "⬇ Baixar lista de clientes",
                  'id="logoutBtn"', ">Sair<"):
         assert item in html
     # Todos dentro do painel do menu, na ordem pedida.
     panel = html[html.index('id="menuPanel"'):]
     assert panel.index("↻ Atualizar") < panel.index("🖼 Logomarca")
     assert panel.index("🖼 Logomarca") < panel.index("🎨 Design e cores")
-    assert panel.index("🎨 Design e cores") < panel.index(">Sair<")
+    assert panel.index("🎨 Design e cores") < \
+        panel.index("⬇ Baixar lista de clientes")
+    assert panel.index("⬇ Baixar lista de clientes") < \
+        panel.index(">Sair<")
     # Botões soltos antigos sumiram do topo.
     assert 'id="logoTopBtn"' not in html
     assert 'onclick="logout()"' not in html
-    # Logomarca/Design nascem escondidos e só são liberados para o
-    # ADM da própria loja; caixa vê só Atualizar e Sair.
+    # Logomarca/Design/lista de clientes nascem escondidos e só
+    # são liberados para o ADM da própria loja; caixa vê só
+    # Atualizar e Sair.
     assert 'id="logoMenuBtn" class="hidden"' in html
     assert 'id="designMenuBtn" class="hidden"' in html
+    assert 'id="exportCustomersBtn" class="hidden" role="menuitem"' \
+        in html
     assert '$("#logoMenuBtn").classList.remove("hidden")' in html
     assert '$("#designMenuBtn").classList.remove("hidden")' in html
+    assert '$("#exportCustomersBtn").classList.remove("hidden")' in html
+    # O botão saiu da seção 👥 Clientes: aparece uma vez só, no menu.
+    assert html.count('id="exportCustomersBtn"') == 1
+    customers = html[html.index('id="customersCard"'):]
+    customers = customers[:customers.index('id="settingsCard"')]
+    assert "Baixar lista de clientes" not in customers
     # Menu fecha ao escolher, tocar fora ou apertar Esc; opções
     # levam às seções e Sair/Atualizar continuam funcionando.
     assert "setMenuOpen(false)" in html
@@ -3258,11 +3271,19 @@ def test_exportar_clientes_so_adm_da_propria_loja(client, tmp_path):
         headers=store_admin).status_code == 403
     assert client.get(url).status_code == 401
 
-    # Botão no painel, escondido até o JS liberar para o ADM com
-    # loja vinculada (caixa e ADM geral sem loja não veem).
+    # Item no menu ☰ do painel, escondido até o JS liberar para o
+    # ADM com loja vinculada (caixa e ADM geral sem loja não veem)
+    # e fora da seção 👥 Clientes, sem duplicar.
     page = client.get("/admin").text
     assert "⬇ Baixar lista de clientes" in page
-    assert 'id="exportCustomersBtn" class="hidden"' in page
+    assert 'id="exportCustomersBtn" class="hidden" role="menuitem"' \
+        in page
+    assert page.count('id="exportCustomersBtn"') == 1
+    menu = page[page.index('id="menuPanel"'):]
+    menu = menu[:menu.index('id="noStoreCard"')]
+    assert "⬇ Baixar lista de clientes" in menu
+    assert menu.index("⬇ Baixar lista de clientes") < \
+        menu.index(">Sair<")
 
     # Auditoria registra quem baixou e quantos, sem dado de cliente.
     raw = sqlite3.connect(tmp_path / "fidelidade.db")

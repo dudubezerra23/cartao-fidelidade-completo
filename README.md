@@ -77,15 +77,15 @@ mostrando quantos pontos faltam para o prêmio.
     tela. Sem permissão ou sem câmera, o painel explica e o código
     pode ser digitado. A cláusula da câmera está no aviso de
     LGPD/termos (versão `2026-12-26-v6`).
-14. **Baixar lista de clientes** — na seção 👥 Clientes do painel, o
-    botão **⬇ Baixar lista de clientes** gera na hora uma planilha
+14. **Baixar lista de clientes** — no menu ☰ do topo do painel, o
+    item **⬇ Baixar lista de clientes** gera na hora uma planilha
     (CSV que abre no Excel e no Google Planilhas, com acentos
     certos) com todos os clientes da loja: nome, telefone, pontos
     atuais, meta, prêmio, quanto falta, situação (ativo, prêmio
     liberado ou cartão desativado), data de cadastro, última
     compra/pontuação e data limite de validade — ordenada por mais
     pontos primeiro, depois nome. Sem código do cartão nem token.
-    **Só o ADM da própria loja baixa**: o caixa não vê o botão e o
+    **Só o ADM da própria loja baixa**: o caixa não vê o item e o
     servidor recusa (403); o **ADM geral não baixa nem vê a lista
     das lojas que gerencia** — só a da loja vinculada ao login
     dele, como ADM daquela loja. O arquivo não fica salvo em
@@ -282,8 +282,9 @@ No painel, **somente a conta ADM (dono)** vê e altera:
 - **🖼 Logomarca da loja** — cartão próprio no começo do painel e
   opção "🖼 Logomarca" no **☰ Menu** único do topo do painel (a
   estrela também é clicável). O menu reúne **↻ Atualizar**,
-  **🖼 Logomarca**, **🎨 Design e cores** e **Sair** no mesmo
-  lugar; o caixa vê só Atualizar e Sair. A seção da logomarca tem
+  **🖼 Logomarca**, **🎨 Design e cores**, **⬇ Baixar lista de
+  clientes** e **Sair** (por último) no mesmo lugar; o caixa vê
+  só Atualizar e Sair. A seção da logomarca tem
   botão **Minimizar/Expandir** para recolher a seção (o estado fica
   lembrado no navegador do aparelho). Só o ADM da própria loja
   troca a marca dela: o ADM geral não altera a logomarca das lojas

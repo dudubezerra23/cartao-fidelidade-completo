@@ -17,6 +17,7 @@
       <button id="refreshBtn" role="menuitem">↻ Atualizar</button>
       <button id="logoMenuBtn" class="hidden" role="menuitem">🖼 Logomarca</button>
       <button id="designMenuBtn" class="hidden" role="menuitem">🎨 Design e cores</button>
+      <button id="exportCustomersBtn" class="hidden" role="menuitem" title="Planilha com todos os clientes da sua loja e os pontos de cada um. Só você, ADM da loja, baixa esta lista.">⬇ Baixar lista de clientes</button>
       <div class="menu-sep" aria-hidden="true"></div>
       <button id="logoutBtn" role="menuitem">Sair</button>
     </div>
@@ -139,7 +140,6 @@
   <div class="btn-row" style="justify-content:space-between">
     <div><h2>👥 Clientes</h2><p class="sub">Quem tem cartão, quantos pontos e quem já pode resgatar.</p></div>
     <div class="btn-row">
-      <button id="exportCustomersBtn" class="hidden" title="Planilha com todos os clientes da sua loja e os pontos de cada um. Só você, ADM da loja, baixa esta lista.">⬇ Baixar lista de clientes</button>
       <input id="search" type="search" placeholder="🔎 Buscar nome, telefone ou código" style="max-width:340px">
     </div>
   </div>
@@ -666,7 +666,8 @@ function goToDesign(){
   $("#designCard").scrollIntoView({behavior:"smooth",block:"start"});
 }
 $("#designMenuBtn").addEventListener("click",()=>goToDesign());
-// Menu único no topo: Atualizar, Logomarca, Design e cores e Sair
+// Menu único no topo: Atualizar, Logomarca, Design e cores,
+// Baixar lista de clientes e Sair (por último).
 // no mesmo lugar. Fecha ao escolher uma opção, tocar fora ou Esc.
 function setMenuOpen(open){
   $("#menuPanel").classList.toggle("hidden",!open);
@@ -925,18 +926,18 @@ $("#refreshBtn").addEventListener("click",()=>{refresh();toast("Atualizado. ↻"
     // loja. ADM geral sem loja vinculada não vê o cartão, porque
     // cada loja cuida da própria marca.
     $("#logoCard").classList.remove("hidden");
-    // No menu único, Logomarca e Design e cores só aparecem para
-    // quem pode mexer: o ADM da própria loja. Caixa vê só
-    // Atualizar e Sair.
+    // No menu único, Logomarca, Design e cores e Baixar lista de
+    // clientes só aparecem para quem pode mexer: o ADM da própria
+    // loja. Caixa vê só Atualizar e Sair.
     $("#logoMenuBtn").classList.remove("hidden");
     $("#designMenuBtn").classList.remove("hidden");
   }
   if((me.role==="admin"||me.role==="superadmin")&&me.business_id){
     ["#settingsCard","#designCard","#locationCard","#alertsCard"]
     .forEach(id=>$(id).classList.remove("hidden"));
-    // Baixar a lista de clientes é só do ADM da própria loja:
-    // caixa não vê o botão e o ADM geral só vê na loja vinculada
-    // ao login dele — nunca nas lojas que ele gerencia.
+    // Baixar a lista de clientes (item do menu ☰) é só do ADM da
+    // própria loja: caixa não vê o item e o ADM geral só vê na
+    // loja vinculada ao login dele — nunca nas que ele gerencia.
     $("#exportCustomersBtn").classList.remove("hidden");
   }
   if(!me.business_id){
