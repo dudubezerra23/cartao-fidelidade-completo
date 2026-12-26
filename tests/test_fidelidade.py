@@ -54,16 +54,17 @@ def test_full_flow_signup_points_redeem_and_persistence(client, tmp_path):
     assert card["customer"]["points"] == 1  # boas-vindas
     code = card["customer"]["card_code"]
 
-    # Cadastro repetido na mesma loja é bloqueado, sem revelar o
-    # cadastro existente, mandando falar com o proprietário.
+    # Voltar à tela da loja com nome + telefone certos é LOGIN:
+    # entra no mesmo cartão, sem cadastro novo nem boas-vindas
+    # de novo (continua com 1 ponto).
     again = client.post(
         "/api/public/businesses/acai-do-cais/signup",
-        json={"name": "Ana Souza", "phone": "(71) 99999-1234",
+        json={"name": "ana souza", "phone": "+55 71 99999-1234",
               "accept_terms": True})
-    assert again.status_code == 409, again.text
-    assert "Não foi possível criar o cadastro" in again.json()["detail"]
-    assert "proprietário da loja" in again.json()["detail"]
-    assert code not in again.text
+    assert again.status_code == 200, again.text
+    assert again.json()["already_registered"] is True
+    assert again.json()["customer"]["card_code"] == code
+    assert again.json()["customer"]["points"] == 1
 
     for _ in range(9):
         result = client.post("/api/points/add", headers=admin,
@@ -2364,32 +2365,57 @@ def test_desativar_cartao_pausa_validade_e_bloqueia_uso(
     assert "toggle-card" in html
 
 
-def test_cadastro_duplicado_nome_ou_telefone_na_mesma_loja(client):
+def test_login_cliente_e_duplicado_so_pelo_telefone(client):
     super_admin = login(client)
     create_store(client, super_admin)
     card = signup(client, name="José da Silva",
                   phone="(71) 99999-1234")
     code = card["customer"]["card_code"]
+    admin = login(client)
+    # Sobe os pontos para provar que o login traz o saldo real.
+    client.post("/api/points/add", headers=admin,
+                json={"card_code": code, "points": 4})
 
-    # Mesmo telefone em outro formato (+55, sem parênteses).
-    for name, phone in [
-            ("Outra Pessoa", "+55 71 99999-1234"),
-            ("Outra Pessoa", "71999991234"),
-            # Mesmo nome sem acento/caixa/espaço extra, outro fone.
-            ("jose  da silva", "(71) 98888-0000"),
-            ("JOSÉ DA SILVA", "(71) 97777-0000")]:
+    # LOGIN: nome + telefone certos (formatos variados) entram
+    # no cartão existente, com os pontos, sem boas-vindas novo.
+    for name, phone in [("José da Silva", "(71) 99999-1234"),
+                        ("jose  da silva", "+55 71 99999-1234"),
+                        ("JOSÉ DA SILVA", "71999991234")]:
         response = client.post(
             "/api/public/businesses/acai-do-cais/signup",
             json={"name": name, "phone": phone, "accept_terms": True})
-        assert response.status_code == 409, response.text
-        detail = response.json()["detail"]
-        assert "Não foi possível criar o cadastro" in detail
-        assert "proprietário da loja" in detail
-        # Não revela dado do cadastro existente.
-        assert code not in response.text
-        assert "99999" not in response.text
+        assert response.status_code == 200, response.text
+        assert response.json()["already_registered"] is True
+        assert response.json()["customer"]["card_code"] == code
+        assert response.json()["customer"]["points"] == 5
 
-    # Mesmo nome e telefone em OUTRA loja: permitido.
+    # Telefone existente com nome ERRADO: não entra, não cria e
+    # não revela nome cadastrado, código nem pontos.
+    wrong = client.post(
+        "/api/public/businesses/acai-do-cais/signup",
+        json={"name": "Outra Pessoa", "phone": "(71) 99999-1234",
+              "accept_terms": True})
+    assert wrong.status_code == 401, wrong.text
+    assert "confira" in wrong.json()["detail"]
+    assert "proprietário da loja" in wrong.json()["detail"]
+    assert code not in wrong.text
+    assert "José" not in wrong.text and "99999" not in wrong.text
+
+    # Mesmo NOME com telefones diferentes cadastra normalmente,
+    # quantos forem: várias pessoas podem ter o mesmo nome.
+    codes = {code}
+    for phone in ["(71) 98888-0000", "(71) 97777-0000",
+                  "(71) 96666-0000", "(71) 95555-0000"]:
+        response = client.post(
+            "/api/public/businesses/acai-do-cais/signup",
+            json={"name": "José da Silva", "phone": phone,
+                  "accept_terms": True})
+        assert response.status_code == 201, response.text
+        assert response.json()["already_registered"] is False
+        codes.add(response.json()["customer"]["card_code"])
+    assert len(codes) == 5  # cinco cartões, um por telefone
+
+    # Mesmo telefone em OUTRA loja: cadastro independente.
     other = client.post(
         "/api/public/businesses/pizzaria-do-ze/signup",
         json={"name": "José da Silva", "phone": "(71) 99999-1234",
@@ -2397,6 +2423,80 @@ def test_cadastro_duplicado_nome_ou_telefone_na_mesma_loja(client):
     assert other.status_code == 201, other.text
     assert other.json()["customer"]["card_code"] != code
 
+    # Cartão DESATIVADO: login com dados certos entra vendo o
+    # aviso (card_active False) e continua sem pontuar.
+    off = client.patch(f"/api/customers/{code}/active",
+                       headers=admin, json={"active": False})
+    assert off.status_code == 200, off.text
+    logged = client.post(
+        "/api/public/businesses/acai-do-cais/signup",
+        json={"name": "José da Silva", "phone": "(71) 99999-1234",
+              "accept_terms": True})
+    assert logged.status_code == 200, logged.text
+    assert logged.json()["customer"]["card_active"] is False
+    assert logged.json()["customer"]["points"] == 5
+    assert client.post("/api/points/add", headers=admin,
+                       json={"card_code": code}).status_code == 403
+    client.patch(f"/api/customers/{code}/active", headers=admin,
+                 json={"active": True})
+
+    # Edição de dados segue a mesma regra: nome repetido pode,
+    # telefone duplicado na loja não — nem na proposta do ADM,
+    # nem na aprovação do cliente.
+    second = signup(client, name="Maria Clara",
+                    phone="(71) 94444-0000")
+    second_code = second["customer"]["card_code"]
+    proposed = client.post(
+        f"/api/customers/{second_code}/edit-request", headers=admin,
+        json={"name": "José da Silva"})
+    assert proposed.status_code == 201, proposed.text
+    approved = client.post(
+        f"/api/cards/{second_code}/edit-requests/"
+        f"{proposed.json()['id']}/decision",
+        json={"approve": True})
+    assert approved.status_code == 200, approved.text
+    assert approved.json()["customer"]["name"] == "José da Silva"
+    clash = client.post(
+        f"/api/customers/{second_code}/edit-request", headers=admin,
+        json={"phone": "+55 71 99999-1234"})
+    assert clash.status_code == 409, clash.text
+    proposed2 = client.post(
+        f"/api/customers/{second_code}/edit-request", headers=admin,
+        json={"phone": "(71) 93333-0000"})
+    assert proposed2.status_code == 201, proposed2.text
+    signup(client, name="Terceira Pessoa", phone="(71) 93333-0000")
+    decision = client.post(
+        f"/api/cards/{second_code}/edit-requests/"
+        f"{proposed2.json()['id']}/decision",
+        json={"approve": True})
+    assert decision.status_code == 409, decision.text
+
+    # Tela da loja deixa claro que é entrar ou criar o cartão.
+    page = client.get("/loja/acai-do-cais").text
+    assert "Entrar ou pegar meu cartão" in page
+    assert "Entrar / Criar meu cartão" in page
+
+
+def test_login_cliente_limita_tentativas_de_nome(client):
+    signup(client, name="Ana Souza", phone="(71) 99999-1234")
+    # 10 nomes errados para o mesmo telefone: bloqueia temporário.
+    for _ in range(10):
+        response = client.post(
+            "/api/public/businesses/acai-do-cais/signup",
+            json={"name": "Nome Chutado", "phone": "(71) 99999-1234",
+                  "accept_terms": True})
+        assert response.status_code == 401, response.text
+    blocked = client.post(
+        "/api/public/businesses/acai-do-cais/signup",
+        json={"name": "Ana Souza", "phone": "(71) 99999-1234",
+              "accept_terms": True})
+    assert blocked.status_code == 429, blocked.text
+    # Outro telefone não é afetado pelo bloqueio.
+    other = client.post(
+        "/api/public/businesses/acai-do-cais/signup",
+        json={"name": "Ana Souza", "phone": "(71) 98888-1111",
+              "accept_terms": True})
+    assert other.status_code == 201, other.text
 
 def test_loja_nova_nasce_com_design_atual_completo(client, tmp_path):
     super_admin = login(client)
@@ -2428,7 +2528,7 @@ def test_pontos_e_qr_centralizados_na_tela_do_cliente(client):
     card = signup(client)
     code = card["customer"]["card_code"]
     css = client.get(
-        "/static/app.css?v=2026-12-25-validade-desativar-duplicados"
+        "/static/app.css?v=2026-12-25-login-cliente"
     ).text
     # Só os pontos/carimbos centralizados e justificados.
     assert ".stamps{display:flex;flex-wrap:wrap" in css

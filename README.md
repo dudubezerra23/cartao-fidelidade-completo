@@ -338,3 +338,24 @@ loja antiga sem tema) nasce com o design atual completo do painel
 e das páginas do cliente, não com o visual primário. Na tela do
 cliente, os pontos/carimbos ficam centralizados e justificados e o
 QR Code fica centralizado.
+
+Atualização 2026-12-25 (login do cliente + duplicado só pelo
+telefone): a tela da loja virou login E cadastro. O cliente
+informa nome e WhatsApp e aceita os termos: se o telefone já
+existe NAQUELA loja e o nome confere com o cadastro (sem
+acento/caixa/espaço extra), ele entra no cartão existente, com
+os pontos que já tem, sem cadastro novo e sem ponto de
+boas-vindas de novo. Se o telefone existe mas o nome não
+confere, não entra e não cria: a tela pede para conferir os
+dados ou falar com o proprietário, sem revelar nome cadastrado,
+código nem pontos. Telefone novo cria o cadastro normalmente,
+mesmo que o nome já exista com outro telefone — nome repetido
+nunca bloqueia, pode haver vários clientes com o mesmo nome;
+o identificador é o telefone. Cartão desativado entra vendo o
+aviso de desativado (não pontua/resgata/salva na carteira) e
+cartão vencido continua sendo excluído, recadastrando do zero.
+Para dificultar chute de nome, no máximo 10 nomes errados para
+o mesmo telefone na mesma loja em 15 minutos; depois a tela
+pede para aguardar ou falar com a loja (limite na memória do
+servidor, zera ao reiniciar). Edição de dados segue a mesma
+regra: nome repetido permitido, telefone duplicado bloqueado.

@@ -38,6 +38,39 @@ from .wallet import (build_pkpass, google_save_url, progress_text,
 STATIC_DIR = Path(__file__).parent / "static"
 logger = logging.getLogger(__name__)
 
+# Limite simples de tentativas de login do cliente (nome +
+# telefone na página da loja): no máximo 10 nomes errados para o
+# mesmo telefone na mesma loja em 15 minutos; depois disso a
+# tela pede para aguardar/falar com a loja. Fica na memória do
+# processo (um servidor só no Render) e zera ao reiniciar — é
+# para dificultar chute de nome, não para travar cliente real,
+# que acerta o próprio nome de primeira.
+_login_failures: dict[tuple[int, str], list[datetime]] = {}
+_login_failures_lock = threading.Lock()
+LOGIN_MAX_FAILURES = 10
+LOGIN_WINDOW = timedelta(minutes=15)
+
+
+def _login_blocked(business_id: int, phone_hash: str) -> bool:
+    now = datetime.now(timezone.utc)
+    with _login_failures_lock:
+        recent = [t for t in _login_failures.get(
+            (business_id, phone_hash), []) if now - t < LOGIN_WINDOW]
+        _login_failures[(business_id, phone_hash)] = recent
+        return len(recent) >= LOGIN_MAX_FAILURES
+
+
+def _login_failed(business_id: int, phone_hash: str) -> None:
+    with _login_failures_lock:
+        _login_failures.setdefault(
+            (business_id, phone_hash), []).append(
+                datetime.now(timezone.utc))
+
+
+def _login_succeeded(business_id: int, phone_hash: str) -> None:
+    with _login_failures_lock:
+        _login_failures.pop((business_id, phone_hash), None)
+
 
 class LoginIn(BaseModel):
     username: str
@@ -868,8 +901,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # design atual completo, não o visual primário.
         for business in db.scalars(select(Business)).all():
             ensure_default_theme(business)
-        # Clientes antigos: índice de nome/telefone normalizados
-        # para o cadastro reconhecer duplicado em qualquer formato.
+        # Clientes antigos: índice de telefone normalizado para
+        # o cadastro reconhecer duplicado em qualquer formato
+        # (o nome não é parâmetro de duplicado).
         for customer in db.scalars(select(Customer)).all():
             name_hash = blind_index(normalize_name(customer.name), "name")
             phone_hash = blind_index(
@@ -1702,19 +1736,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(
                 422, "para criar o cartão é preciso ler e aceitar o aviso "
                      "de privacidade (LGPD) e os termos de responsabilidade")
-        # Cadastro duplicado NAQUELA loja (mesmo telefone OU mesmo
-        # nome, comparados normalizados: telefone sem +55/
-        # parênteses, nome sem acento/caixa/espaço extra): bloqueia
-        # sem revelar dado nenhum do cadastro existente e manda
-        # falar com o proprietário. Em outra loja, o mesmo nome/
-        # telefone cadastra normalmente.
+        # A tela da loja é login E cadastro, com nome + telefone.
+        # O TELEFONE é o identificador NAQUELA loja (comparado
+        # normalizado: sem +55/parênteses/espaços); nome repetido
+        # NÃO bloqueia — pode haver várias pessoas com o mesmo
+        # nome, cada uma com seu telefone e seu cartão. Em outra
+        # loja, o mesmo telefone é um cadastro independente.
         phone_hash = blind_index(normalize_phone(data.phone), "phone")
-        name_hash = blind_index(normalize_name(data.name), "name")
         matches = db.scalars(select(Customer).where(
             Customer.business_id == business.id,
             Customer.active.is_(True),
-            (Customer.phone_hash == phone_hash)
-            | (Customer.name_hash == name_hash))).all()
+            Customer.phone_hash == phone_hash)).all()
         for existing in matches:
             if existing.card_active is not False and \
                     customer_expires_at(db, existing, business) \
@@ -1724,11 +1756,47 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 delete_customer(db, existing)
                 db.flush()
                 continue
-            raise HTTPException(
-                409, "Não foi possível criar o cadastro porque já "
-                     "existe um cadastro com esse nome ou telefone "
-                     "nesta loja. Fale com o proprietário da loja "
-                     "para recuperar o seu cartão.")
+            # Telefone já cadastrado: é login. Só entra se o nome
+            # conferir com o cadastro (sem acento/caixa/espaço
+            # extra). Nada do cartão (código, pontos, nome
+            # cadastrado) é revelado antes de conferir.
+            if _login_blocked(business.id, phone_hash):
+                raise HTTPException(
+                    429, "Muitas tentativas com esse telefone. "
+                         "Aguarde alguns minutos e tente de novo, "
+                         "ou fale com o proprietário da loja.")
+            if normalize_name(existing.name) != \
+                    normalize_name(data.name):
+                _login_failed(business.id, phone_hash)
+                raise HTTPException(
+                    401, "Não foi possível entrar: confira se o "
+                         "nome e o telefone são os mesmos do seu "
+                         "cadastro nesta loja. Se não lembrar, "
+                         "fale com o proprietário da loja.")
+            _login_succeeded(business.id, phone_hash)
+            # Entra no cartão existente, com os pontos que já tem:
+            # sem cadastro novo e sem ponto de boas-vindas de
+            # novo. Cartão desativado entra vendo o aviso de
+            # desativado (não pontua/resgata/salva na carteira),
+            # sem furar a desativação. Novo token do aparelho
+            # (o anterior deixa de valer para gerar o passe).
+            auth_token = new_auth_token()
+            existing.auth_token_hash = hash_token(auth_token)
+            existing.terms_accepted_at = datetime.now(timezone.utc)
+            existing.terms_version = TERMS_VERSION
+            existing.terms_inactivity_months = \
+                business_inactivity_months(business)
+            audit(db, "cliente", "login_fidelidade",
+                  existing.card_code)
+            db.commit()
+            return JSONResponse(
+                status_code=200,
+                content={**card_payload(db, business, existing,
+                                         request),
+                         "auth_token": auth_token,
+                         "already_registered": True})
+        # Telefone novo na loja: cria o cadastro normalmente,
+        # mesmo que o nome já exista com outro telefone.
         auth_token = new_auth_token()
         customer = Customer(
             business_id=business.id, name=data.name.strip(),
@@ -1812,9 +1880,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if req.status != "pendente":
             raise HTTPException(409, "este pedido já foi decidido")
         if data.approve:
-            # Outra pessoa pode ter se cadastrado com o nome/
-            # telefone novo enquanto o pedido esperava: não cria
-            # duplicado na loja nem com aprovação.
+            # Outra pessoa pode ter se cadastrado com o telefone
+            # novo enquanto o pedido esperava: não cria telefone
+            # duplicado na loja nem com aprovação. Nome repetido
+            # é permitido (várias pessoas podem ter o mesmo nome).
             clash_query = select(Customer).where(
                 Customer.business_id == customer.business_id,
                 Customer.id != customer.id, Customer.active.is_(True))
@@ -1823,12 +1892,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         normalize_phone(req.new_phone), "phone"))):
                 raise HTTPException(
                     409, "já existe outro cliente com esse telefone; "
-                         "fale com a loja")
-            if req.new_name is not None and db.scalar(
-                    clash_query.where(Customer.name_hash == blind_index(
-                        normalize_name(req.new_name), "name"))):
-                raise HTTPException(
-                    409, "já existe outro cliente com esse nome; "
                          "fale com a loja")
         req.decided_at = datetime.now(timezone.utc)
         if data.approve:
@@ -2094,16 +2157,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         clash_query = select(Customer).where(
             Customer.business_id == customer.business_id,
             Customer.id != customer.id, Customer.active.is_(True))
+        # Só o telefone é parâmetro de duplicado; nome repetido
+        # na loja é permitido.
         if new_phone is not None and db.scalar(clash_query.where(
                 Customer.phone_hash == blind_index(
                     normalize_phone(new_phone), "phone"))):
             raise HTTPException(
                 409, "já existe outro cliente com esse telefone")
-        if new_name is not None and db.scalar(clash_query.where(
-                Customer.name_hash == blind_index(
-                    normalize_name(new_name), "name"))):
-            raise HTTPException(
-                409, "já existe outro cliente com esse nome")
         req = CustomerEditRequest(
             customer_id=customer.id, business_id=customer.business_id,
             requested_by=admin.username,

@@ -1,12 +1,12 @@
 <!doctype html><html lang="pt-BR"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Meu cartão fidelidade</title><link rel="icon" type="image/svg+xml" href="/static/favicon.svg?v=2026-12-25-icone-aba"><link rel="apple-touch-icon" href="/static/favicon.png?v=2026-12-25-icone-aba"><link rel="stylesheet" href="/static/app.css?v=2026-12-25-validade-desativar-duplicados"></head>
+<title>Meu cartão fidelidade</title><link rel="icon" type="image/svg+xml" href="/static/favicon.svg?v=2026-12-25-icone-aba"><link rel="apple-touch-icon" href="/static/favicon.png?v=2026-12-25-icone-aba"><link rel="stylesheet" href="/static/app.css?v=2026-12-25-login-cliente"></head>
 <body><main class="narrow" style="margin-top:5vh">
 <div class="loyalty-card" id="preview"><img class="store-logo hidden" id="storeLogo" alt="Logomarca da loja"><div id="storeName" style="font-weight:800;font-size:22px">Carregando…</div>
 <div style="opacity:.88;font-weight:600" id="storeInfo"></div>
 <div class="stamps" id="previewStamps"></div></div>
-<section class="card"><h2>⭐ Pegar meu cartão</h2>
-<p class="sub">Cadastre-se em 10 segundos e salve o cartão na Carteira do celular. A cada compra os pontos atualizam sozinhos — e o cartão aparece na tela quando você estiver perto da loja.</p>
+<section class="card"><h2>⭐ Entrar ou pegar meu cartão</h2>
+<p class="sub">Informe seu nome e WhatsApp: se você já tem cartão nesta loja, entra direto nele, com seus pontos; se ainda não tem, o cartão é criado em 10 segundos. Salve na Carteira do celular e a cada compra os pontos atualizam sozinhos.</p>
 <div class="alert-item" id="inactivityNotice" style="align-items:flex-start"><span>⏰ <strong>Validade do cartão:</strong> carregando o prazo desta loja…</span></div>
 <form id="signupForm" class="stack" style="margin-top:14px">
 <label>Seu nome<input name="name" required autocomplete="name" placeholder="Nome completo"></label>
@@ -17,9 +17,9 @@
 </div>
 <label class="check-row"><input type="checkbox" id="acceptTerms" required>
 <span>Li e aceito o aviso de privacidade (LGPD) e os termos de responsabilidade acima.</span></label>
-<button class="primary" id="signupBtn" style="justify-content:center;font-size:17px;padding:14px">Criar meu cartão</button></form>
+<button class="primary" id="signupBtn" style="justify-content:center;font-size:17px;padding:14px">Entrar / Criar meu cartão</button></form>
 <p class="msg" id="msg"></p><small>🔒 Seus dados ficam criptografados e são usados só para o programa de fidelidade.</small></section>
-</main><script src="/static/app.js?v=2026-12-25-validade-desativar-duplicados"></script><script>
+</main><script src="/static/app.js?v=2026-12-25-login-cliente"></script><script>
 const slug=location.pathname.split("/").pop();let biz=null;
 (async()=>{try{biz=await api("/api/public/businesses/"+encodeURIComponent(slug));
 $("#storeName").textContent=biz.name;
@@ -33,11 +33,11 @@ paintLoyaltyCard($("#preview"),biz);
 $("#termsBox").textContent=biz.terms_text||"";
 if(biz.inactivity_notice)$("#inactivityNotice").querySelector("span").textContent=biz.inactivity_notice;
 }catch(e){$("#storeName").textContent="Loja não encontrada";$("#signupBtn").disabled=true}})();
-$("#signupForm").addEventListener("submit",async ev=>{ev.preventDefault();const btn=$("#signupBtn");btn.disabled=true;btn.textContent="Criando…";
-if(!$("#acceptTerms").checked){$("#msg").textContent="Para criar o cartão, marque que você leu e aceita o aviso de privacidade (LGPD) e os termos.";$("#msg").className="msg bad";btn.disabled=false;btn.textContent="Criar meu cartão";return}
+$("#signupForm").addEventListener("submit",async ev=>{ev.preventDefault();const btn=$("#signupBtn");btn.disabled=true;btn.textContent="Entrando…";
+if(!$("#acceptTerms").checked){$("#msg").textContent="Para entrar ou criar o cartão, marque que você leu e aceita o aviso de privacidade (LGPD) e os termos.";$("#msg").className="msg bad";btn.disabled=false;btn.textContent="Entrar / Criar meu cartão";return}
 try{const body=Object.fromEntries(new FormData(ev.target));body.accept_terms=true;body.terms_version=biz?biz.terms_version:null;
 const d=await api("/api/public/businesses/"+encodeURIComponent(slug)+"/signup",{method:"POST",body:JSON.stringify(body)});
 if(d.auth_token)localStorage.setItem("card_token_"+d.customer.card_code,d.auth_token);
 location.href="/cartao/"+d.customer.card_code;
-}catch(e){$("#msg").textContent=e.message;$("#msg").className="msg bad";btn.disabled=false;btn.textContent="Criar meu cartão"}});
+}catch(e){$("#msg").textContent=e.message;$("#msg").className="msg bad";btn.disabled=false;btn.textContent="Entrar / Criar meu cartão"}});
 </script></body></html>
