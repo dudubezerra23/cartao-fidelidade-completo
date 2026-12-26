@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Cartão Fidelidade — Painel da Loja</title><link rel="icon" type="image/svg+xml" href="/static/favicon.svg?v=2026-12-25-icone-aba"><link rel="apple-touch-icon" href="/static/favicon.png?v=2026-12-25-icone-aba">
-<link rel="stylesheet" href="/static/app.css?v=2026-12-26-recuperacao-senha">
+<link rel="stylesheet" href="/static/app.css?v=2026-12-26-email-api">
 </head>
 <body>
 <div class="shell">
@@ -64,6 +64,12 @@
   </form>
   <p class="sub">A senha é só para entregar ao dono da loja: ela fica guardada com segurança e não aparece de novo em nenhuma tela. Se um dia a loja esquecer a senha, o código de recuperação vai para esse e-mail.</p>
   <div id="superCreated"></div>
+  <h2 style="margin-top:18px">📧 Envio de e-mail</h2>
+  <p class="sub">Os códigos de recuperação de senha saem por este canal. Toque para enviar um e-mail de teste para você e confirmar que está funcionando.</p>
+  <div class="btn-row" style="margin-top:10px">
+    <button type="button" id="emailTestBtn">📧 Enviar e-mail de teste para mim</button>
+  </div>
+  <p class="msg" id="emailTestMsg"></p>
 </section>
 
 <section class="card hidden" id="logoCard">
@@ -223,7 +229,7 @@
 <p class="footer-note">🔒 Nome e telefone dos clientes ficam criptografados no banco.</p>
 </div>
 
-<script src="/static/app.js?v=2026-12-26-recuperacao-senha"></script>
+<script src="/static/app.js?v=2026-12-26-email-api"></script>
 <script src="/static/jsQR.js?v=2026-12-25-icone-aba"></script>
 <script>
 let me=null,business=null,customers=[];
@@ -848,6 +854,14 @@ function renderRecoveryEmail(){
     status.innerHTML=`⚠️ <strong>Você ainda não cadastrou um e-mail de recuperação.</strong> `+
       `Cadastre o e-mail da loja: se um dia esquecer a senha, o código para criar uma nova vai para ele.`;
 }
+const emailTestBtn=$("#emailTestBtn");
+if(emailTestBtn)emailTestBtn.addEventListener("click",async()=>{
+  const msg=$("#emailTestMsg");msg.textContent="Enviando…";msg.className="msg";
+  try{
+    const r=await api("/api/super/email-test",{method:"POST"});
+    msg.textContent=r.message;msg.className="msg ok";toast(r.message);
+  }catch(e){msg.textContent=e.message;msg.className="msg bad"}
+});
 $("#recoveryEmailForm").addEventListener("submit",async ev=>{ev.preventDefault();
   const body=Object.fromEntries(new FormData(ev.target));
   try{

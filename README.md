@@ -137,9 +137,57 @@ tentativas erradas, guardado só como hash):
 ### Ativar o envio de e-mail (uma vez, pelo dono do sistema)
 
 Sem o envio configurado, as telas avisam que a recuperação por
-e-mail está em ativação. Para ativar, configure as variáveis de
-ambiente no servidor (no Render: serviço → **Environment**). A
-senha do e-mail vai **só lá** — nunca no GitHub nem em chat:
+e-mail está em ativação. Há dois canais; o sistema usa o
+**Brevo por API HTTPS** se a chave estiver presente, senão o
+**SMTP**. Chave/senha vão **só** nas variáveis de ambiente do
+servidor (no Render: serviço → **Environment**) — nunca no
+GitHub nem em chat.
+
+> **Render gratuito:** serviços web gratuitos do Render
+> bloqueiam a saída SMTP nas portas 25/465/587, então Gmail
+> por SMTP **não envia** no plano gratuito (a conexão fica
+> pendurada e nenhum e-mail sai). Use o Brevo por API HTTPS
+> (porta 443, liberada) ou faça upgrade para um plano pago
+> para usar SMTP nas portas 465/587.
+
+#### Opção recomendada: Brevo (gratuito, sem domínio próprio)
+
+Plano gratuito do Brevo: **300 e-mails/dia**, sem cartão e sem
+precisar de domínio próprio — basta validar o e-mail
+remetente. Limites honestos: remetente de e-mail gratuito
+(ex.: Gmail) pode ser trocado pelo Brevo por um endereço
+`@brevosend.com` ao enviar, e e-mail pode cair no spam nas
+primeiras vezes; com domínio próprio autenticado depois, a
+entrega melhora.
+
+1. Crie a conta gratuita em brevo.com (pode ser com o seu
+   Gmail) e confirme o e-mail da conta.
+2. Valide o remetente: **Settings → Senders, Domains, IPs →
+   Senders → Add a sender**, informe o e-mail que vai enviar
+   (o seu Gmail serve) e clique no link de validação que o
+   Brevo mandar para ele.
+3. Gere a chave de API: **Settings → SMTP & API → API Keys →
+   Generate a new API key**, nomeie `cartao-fidelidade` e
+   copie a chave (ela aparece uma vez).
+4. No Render (serviço → **Environment**), crie as variáveis:
+
+| Variável | Valor |
+| --- | --- |
+| `BREVO_API_KEY` | a chave de API gerada no Brevo |
+| `EMAIL_FROM` | o e-mail remetente validado no Brevo |
+| `EMAIL_FROM_NAME` | nome do remetente (padrão: Cartão Fidelidade) |
+
+5. Salve (**Save, rebuild, and deploy**) e confira em
+   `/health`: `email_recovery_ready: true` e
+   `email_provider: "brevo"`.
+6. No painel, como ADM geral, toque em **📧 Enviar e-mail de
+   teste para mim** (seção ADM geral) e confira a caixa de
+   entrada e o spam. Se falhar, a tela e o `/health` mostram
+   o motivo seguro (`email_last_error`:
+   `autenticacao_recusada`, `provedor_recusou` ou
+   `conexao_bloqueada`), sem expor a chave.
+
+#### Alternativa: SMTP (plano pago ou outro servidor)
 
 | Variável | Valor |
 | --- | --- |
@@ -150,21 +198,18 @@ senha do e-mail vai **só lá** — nunca no GitHub nem em chat:
 | `SMTP_FROM` | e-mail remetente que a loja vai ver |
 | `SMTP_FROM_NAME` | nome do remetente (padrão: Cartão Fidelidade) |
 
-Opções gratuitas para começar:
+Gmail com senha de app: ative a verificação em duas etapas e
+crie uma *senha de app* (Conta Google → Segurança → Senhas de
+app); use `SMTP_HOST=smtp.gmail.com`, `SMTP_PORT=587`,
+`SMTP_USERNAME`/`SMTP_FROM` = o Gmail e `SMTP_PASSWORD` = a
+senha de app (não é a senha normal). Lembre: no Render
+gratuito isso não envia (portas bloqueadas, ver acima).
 
-- **Gmail com senha de app**: numa conta Google do sistema, ative
-  a verificação em duas etapas e crie uma *senha de app*
-  (Conta Google → Segurança → Senhas de app). Use
-  `SMTP_HOST=smtp.gmail.com`, `SMTP_PORT=587`,
-  `SMTP_USERNAME`/`SMTP_FROM` = o Gmail, `SMTP_PASSWORD` = a senha
-  de app gerada (não é a senha normal da conta).
-- **Provedor transacional gratuito** (ex.: Brevo, Resend): crie a
-  conta, verifique o remetente e copie host/porta/usuário/chave
-  SMTP que ele mostrar para as variáveis acima.
-
-Depois de salvar as variáveis e o serviço reiniciar, confira em
-`/health`: `email_recovery_ready` deve estar `true`. Aí é só
-testar o **Esqueci minha senha** com uma loja de teste.
+Depois de configurar, o `/health` mostra o canal
+(`email_provider`) e o resultado do último envio
+(`email_last_send_ok`, `email_last_error`,
+`email_last_send_at`). A resposta pública do **Esqueci minha
+senha** continua genérica, exista a conta ou não.
 
 ## Rodar agora (demonstração)
 

@@ -29,7 +29,8 @@ from .crypto import (blind_index, configure_crypto, normalize_name,
 from .geocoding import (GeocodeNotFound, GeocodeUnavailable,
                         geocode_address, normalize_address)
 from .mailer import (EmailNotConfigured, EmailSendFailed,
-                     send_recovery_code_email)
+                     email_last_send, send_recovery_code_email,
+                     send_test_email)
 from .models import (AdminAlert, AuditLog, Base, Business, Customer,
                      CustomerEditRequest, GeocodeCache, PassDevice,
                      PasswordResetCode, PointEvent, User)
@@ -1432,9 +1433,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 # arquivo_invalido, sem_client_email, sem_private_key
                 # ou chave_invalida. None quando pronto.
                 "google_wallet_reason": google_reason,
-                # Recuperação de senha por e-mail: só diz se o
-                # envio (SMTP) está configurado, sem nenhum dado.
-                "email_recovery_ready": settings.smtp_ready,
+                # Recuperação de senha por e-mail: canal
+                # configurado (brevo/smtp) e resultado honesto
+                # do último envio, sem código, chave nem e-mail
+                # de destinatário. email_last_error é motivo
+                # seguro: nao_configurado, conexao_bloqueada,
+                # autenticacao_recusada ou provedor_recusou.
+                "email_recovery_ready": settings.email_ready,
+                "email_provider": settings.email_provider,
+                "email_last_send_ok": email_last_send()["ok"],
+                "email_last_error": email_last_send()["error"],
+                "email_last_send_at": email_last_send()["at"],
                 "counts": {
                     "businesses": db.scalar(select(func.count(Business.id))),
                     "customers": db.scalar(select(func.count(Customer.id))),
@@ -1469,7 +1478,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "is_super_admin": user.role == "superadmin",
                 "recovery_email": user.recovery_email or "",
                 "must_change_password": bool(user.must_change_password),
-                "email_recovery_ready": settings.smtp_ready,
+                "email_recovery_ready": settings.email_ready,
                 "business_id": user.business_id}
 
     @app.post("/api/auth/change-password")
@@ -1511,7 +1520,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         Sem o envio de e-mail configurado, a tela explica que a
         recuperação está em ativação e orienta falar com o
         suporte — também sem revelar se a conta existe."""
-        if not settings.smtp_ready:
+        if not settings.email_ready:
             return {"ok": False, "email_recovery_ready": False,
                     "message": "A recuperação de senha por e-mail "
                                "ainda está em ativação. Fale com o "
@@ -1529,8 +1538,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 send_code_to_user(db, user, "esqueci_senha")
                 audit(db, user.username, "pediu_codigo_recuperacao")
                 db.commit()
-            except (EmailNotConfigured, EmailSendFailed):
-                logger.warning("falha ao enviar código de recuperação")
+            except EmailSendFailed as exc:
+                # Resposta pública continua genérica; a falha
+                # fica visível para o dono no log e no /health.
+                logger.warning(
+                    "falha ao enviar código de recuperação "
+                    "(provedor=%s, motivo=%s)",
+                    settings.email_provider, exc.reason)
+            except EmailNotConfigured:
+                logger.warning(
+                    "código de recuperação pedido sem canal de "
+                    "e-mail configurado")
         return {"ok": True, "email_recovery_ready": True,
                 "message": GENERIC_RESET_MESSAGE}
 
@@ -1819,12 +1837,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                      "de recuperação cadastrado. Peça para o dono "
                      "cadastrar o e-mail no painel dele (seção "
                      "E-mail de recuperação) e tente de novo.")
-        if not settings.smtp_ready:
+        if not settings.email_ready:
             raise HTTPException(
                 503, "o envio de e-mail ainda está em ativação, "
                      "então o código não pode ser enviado agora. "
-                     "Ative o SMTP nas variáveis de ambiente do "
-                     "servidor (ver README) e tente de novo.")
+                     "Ative o envio (Brevo por API ou SMTP) nas "
+                     "variáveis de ambiente do servidor (ver "
+                     "README) e tente de novo.")
         client_ip = request.client.host if request.client else "?"
         if not _reset_request_allowed(f"ip:{client_ip}") or \
                 not _reset_request_allowed(f"user:{store_admin.id}"):
@@ -1833,7 +1852,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                      "um pouco e tente de novo.")
         try:
             send_code_to_user(db, store_admin, "adm_geral")
-        except (EmailNotConfigured, EmailSendFailed):
+        except EmailSendFailed as exc:
+            logger.warning(
+                "falha ao enviar código de redefinição do ADM "
+                "geral (provedor=%s, motivo=%s)",
+                settings.email_provider, exc.reason)
+            raise HTTPException(
+                503, "não consegui enviar o código agora "
+                     f"(motivo: {exc.reason}). Confira a "
+                     "configuração de e-mail do servidor e "
+                     "tente de novo.")
+        except EmailNotConfigured:
             raise HTTPException(
                 503, "não consegui enviar o código agora. Confira "
                      "a configuração de e-mail do servidor e "
@@ -1880,6 +1909,41 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "message": "Senha temporária gerada. Entregue ao "
                            "dono da loja: no primeiro login ele "
                            "troca por uma senha só dele."}
+
+    @app.post("/api/super/email-test")
+    def super_email_test(
+            db: Session = Depends(get_db),
+            admin: User = Depends(require_superadmin)):
+        """E-mail de teste para o próprio ADM geral: prova o
+        canal (Brevo/SMTP) sem depender de loja. Vai para o
+        e-mail de recuperação dele ou, sem ele, para o
+        remetente configurado. Falha volta com motivo seguro."""
+        to_email = admin.recovery_email or settings.email_from
+        if not settings.email_ready or not to_email:
+            raise HTTPException(
+                503, "o envio de e-mail ainda está em ativação. "
+                     "Configure o Brevo (BREVO_API_KEY + "
+                     "EMAIL_FROM) ou o SMTP nas variáveis de "
+                     "ambiente do servidor (ver README).")
+        try:
+            provider = send_test_email(settings, to_email)
+        except EmailSendFailed as exc:
+            logger.warning(
+                "falha no e-mail de teste (provedor=%s, "
+                "motivo=%s)", settings.email_provider, exc.reason)
+            raise HTTPException(
+                503, "não consegui enviar o e-mail de teste "
+                     f"(motivo: {exc.reason}). Confira a chave/"
+                     "remetente no provedor e tente de novo.")
+        except EmailNotConfigured:
+            raise HTTPException(
+                503, "o envio de e-mail ainda está em ativação.")
+        audit(db, admin.username, "adm_geral_email_teste", provider)
+        db.commit()
+        return {"ok": True, "provider": provider,
+                "message": "E-mail de teste enviado 📧 Confira "
+                           "a caixa de entrada (e o spam) do "
+                           "e-mail cadastrado."}
 
     @app.delete("/api/super/businesses/{business_id}")
     def super_delete_business(business_id: int, data: DeleteBusinessIn,

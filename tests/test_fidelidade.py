@@ -3006,3 +3006,174 @@ def test_adm_geral_loja_sem_email_nao_redefine(tmp_path, monkeypatch):
     stores = client2.get("/api/super/businesses", headers=super2).json()
     store = next(b for b in stores if b["id"] == created["id"])
     assert store["admin_has_recovery_email"] is False
+
+
+# ---------- e-mail por API HTTPS (Brevo) + falha visível ----------
+
+def _brevo_settings(tmp_path, **overrides):
+    values = dict(brevo_api_key="chave-brevo-de-teste",
+                  email_from_env="sistema@exemplo.com",
+                  email_from_name_env="Cartão Fidelidade")
+    values.update(overrides)
+    return make_settings(tmp_path, **values)
+
+
+def _mock_brevo(monkeypatch, status=201):
+    """Intercepta o POST HTTPS ao Brevo sem rede de verdade."""
+    import httpx
+
+    calls = []
+    real_client = httpx.Client
+
+    def handler(request):
+        calls.append({
+            "url": str(request.url),
+            "api_key": request.headers.get("api-key"),
+            "payload": json.loads(request.content),
+        })
+        return httpx.Response(status, json={"messageId": "teste"})
+
+    def fake_client(**kwargs):
+        kwargs.pop("trust_env", None)
+        return real_client(
+            transport=httpx.MockTransport(handler), **kwargs)
+
+    monkeypatch.setattr("httpx.Client", fake_client)
+    return calls
+
+
+def test_brevo_envia_codigo_e_health_mostra_canal(tmp_path, monkeypatch):
+    from app import main as main_module
+    main_module._reset_requests.clear()
+    calls = _mock_brevo(monkeypatch)
+    client = TestClient(create_app(_brevo_settings(tmp_path)))
+    super_admin = login(client)
+    create_store(client, super_admin, admin_email="dono@pizzaria.com.br")
+    health = client.get("/health").json()
+    assert health["email_recovery_ready"] is True
+    assert health["email_provider"] == "brevo"
+
+    r = client.post("/api/auth/forgot-password",
+                    json={"identifier": "pizzariaze"})
+    assert r.status_code == 200 and r.json()["ok"] is True
+    assert len(calls) == 1
+    call = calls[0]
+    assert call["url"].endswith("/v3/smtp/email")
+    assert call["api_key"] == "chave-brevo-de-teste"
+    payload = call["payload"]
+    assert payload["sender"]["email"] == "sistema@exemplo.com"
+    assert payload["to"] == [{"email": "dono@pizzaria.com.br"}]
+    code = payload["subject"].split()[0]
+    # Regra do Eduardo intacta: código de 6 dígitos, válido
+    # por só 10 minutos, uso único (provado nos testes de
+    # recuperação), guardado só como hash.
+    assert len(code) == 6 and code.isdigit()
+    assert code in payload["textContent"]
+    assert "vale por 10 minutos" in payload["textContent"]
+    raw = sqlite3.connect(tmp_path / "fidelidade.db")
+    stored = str(raw.execute(
+        "SELECT code_hash FROM password_reset_codes").fetchall())
+    raw.close()
+    assert code not in stored
+
+    health = client.get("/health").json()
+    assert health["email_last_send_ok"] is True
+    assert health["email_last_error"] is None
+    assert health["email_last_send_at"]
+    # Health não vaza código, chave nem destinatário.
+    assert code not in str(health)
+    assert "chave-brevo-de-teste" not in str(health)
+    assert "dono@pizzaria.com.br" not in str(health)
+
+    # O código recebido troca a senha de verdade.
+    ok = client.post("/api/auth/reset-password", json={
+        "identifier": "pizzariaze", "code": code,
+        "new_password": "nova-senha-123",
+        "confirm_password": "nova-senha-123"})
+    assert ok.status_code == 200, ok.text
+
+    # Botão de teste do ADM geral prova o canal sem loja.
+    assert "Enviar e-mail de teste para mim" in \
+        client.get("/admin").text
+    test = client.post("/api/super/email-test", headers=super_admin)
+    assert test.status_code == 200, test.text
+    assert test.json()["provider"] == "brevo"
+    assert calls[-1]["payload"]["to"] == \
+        [{"email": "sistema@exemplo.com"}]
+
+
+def test_brevo_recusa_fica_visivel_sem_vazar(tmp_path, monkeypatch):
+    from app import main as main_module
+    main_module._reset_requests.clear()
+    calls = _mock_brevo(monkeypatch, status=401)
+    client = TestClient(create_app(_brevo_settings(tmp_path)))
+    super_admin = login(client)
+    create_store(client, super_admin, admin_email="dono@pizzaria.com.br")
+
+    # Resposta pública continua genérica, exista a conta ou não.
+    r = client.post("/api/auth/forgot-password",
+                    json={"identifier": "pizzariaze"})
+    ghost = client.post("/api/auth/forgot-password",
+                        json={"identifier": "ninguem@exemplo.com"})
+    assert r.json() == ghost.json()
+    assert len(calls) == 1
+
+    # Mas o dono enxerga a falha no /health, com motivo seguro.
+    health = client.get("/health").json()
+    assert health["email_last_send_ok"] is False
+    assert health["email_last_error"] == "autenticacao_recusada"
+    assert "chave-brevo-de-teste" not in str(health)
+    assert "dono@pizzaria.com.br" not in str(health)
+
+    # E-mail de teste devolve o motivo; ADM de loja não pode.
+    test = client.post("/api/super/email-test", headers=super_admin)
+    assert test.status_code == 503
+    assert "autenticacao_recusada" in test.json()["detail"]
+    store_admin = login(client, "pizzariaze", "pizza12345")
+    assert client.post("/api/super/email-test",
+                       headers=store_admin).status_code == 403
+
+
+def test_smtp_continua_e_timeout_e_conexao_bloqueada(
+        tmp_path, monkeypatch):
+    import smtplib
+
+    from app.mailer import EmailSendFailed, send_email
+
+    sent = []
+
+    class FakeSMTP:
+        def __init__(self, host, port, timeout=None):
+            sent.append(("connect", host, port))
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def starttls(self, context=None):
+            sent.append(("starttls",))
+
+        def login(self, username, password):
+            sent.append(("login", username))
+
+        def send_message(self, message):
+            sent.append(("send", message["To"], message["Subject"]))
+
+    monkeypatch.setattr(smtplib, "SMTP", FakeSMTP)
+    settings = _smtp_settings(tmp_path)
+    assert settings.email_provider == "smtp"
+    assert send_email(settings, "loja@exemplo.com",
+                      "Assunto", "Corpo") == "smtp"
+    assert sent[-1][0] == "send"
+
+    # Porta bloqueada (Render gratuito) costuma dar timeout:
+    # vira motivo seguro, não silêncio.
+    def blocked(host, port, timeout=None):
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr(smtplib, "SMTP", blocked)
+    with pytest.raises(EmailSendFailed) as excinfo:
+        send_email(settings, "loja@exemplo.com", "Assunto", "Corpo")
+    assert excinfo.value.reason == "conexao_bloqueada"

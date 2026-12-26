@@ -171,13 +171,30 @@ class Settings:
     geocoder_user_agent: str = field(default_factory=lambda: os.getenv(
         "GEOCODER_USER_AGENT", "").strip())
 
-    # ---- Recuperação de senha por e-mail (SMTP)
-    # O código de 6 dígitos sai por um servidor SMTP configurado
-    # SÓ por variáveis de ambiente (a senha vai no Render, nunca
-    # no código, no GitHub ou em chat). Sem SMTP_HOST/SMTP_FROM,
-    # a recuperação por e-mail fica "em ativação" e a tela
-    # orienta falar com o suporte (ADM geral redefine com o
-    # mesmo código assim que o envio estiver ativo).
+    # ---- Recuperação de senha por e-mail
+    # O código de 6 dígitos sai por um canal configurado SÓ por
+    # variáveis de ambiente (chave/senha vão no Render, nunca no
+    # código, no GitHub ou em chat):
+    # 1) Brevo por API HTTPS (preferido): funciona no Render
+    #    gratuito, que bloqueia a saída SMTP nas portas
+    #    25/465/587 dos serviços web gratuitos.
+    # 2) SMTP (alternativa): plano pago do Render ou outro
+    #    servidor com as portas 465/587 abertas.
+    # Sem nenhum canal, a recuperação por e-mail fica "em
+    # ativação" e a tela orienta falar com o suporte.
+    brevo_api_key: str = field(default_factory=lambda: os.getenv(
+        "BREVO_API_KEY", "").strip())
+    # Só troca em teste (mock local); o padrão é o oficial.
+    brevo_api_base_url: str = field(default_factory=lambda: os.getenv(
+        "BREVO_API_BASE_URL", "https://api.brevo.com"
+    ).strip().rstrip("/"))
+    # Remetente comum aos dois canais. EMAIL_FROM/EMAIL_FROM_NAME
+    # têm preferência; sem eles, valem SMTP_FROM/SMTP_FROM_NAME
+    # (configuração já existente continua valendo).
+    email_from_env: str = field(default_factory=lambda: os.getenv(
+        "EMAIL_FROM", "").strip())
+    email_from_name_env: str = field(default_factory=lambda: os.getenv(
+        "EMAIL_FROM_NAME", "").strip())
     smtp_host: str = field(default_factory=lambda: os.getenv(
         "SMTP_HOST", "").strip())
     smtp_port: int = field(default_factory=lambda: int(
@@ -196,8 +213,34 @@ class Settings:
         "SMTP_USE_TLS", "1").strip().lower() not in {"0", "false", "nao"})
 
     @property
+    def email_from(self) -> str:
+        return self.email_from_env or self.smtp_from
+
+    @property
+    def email_from_name(self) -> str:
+        return (self.email_from_name_env or self.smtp_from_name
+                or "Cartão Fidelidade")
+
+    @property
+    def brevo_ready(self) -> bool:
+        return bool(self.brevo_api_key and self.email_from)
+
+    @property
     def smtp_ready(self) -> bool:
-        return bool(self.smtp_host and self.smtp_from)
+        return bool(self.smtp_host and self.email_from)
+
+    @property
+    def email_provider(self) -> str | None:
+        """Canal que será usado: Brevo (HTTPS) antes de SMTP."""
+        if self.brevo_ready:
+            return "brevo"
+        if self.smtp_ready:
+            return "smtp"
+        return None
+
+    @property
+    def email_ready(self) -> bool:
+        return self.email_provider is not None
 
     def geocoder_agent(self) -> str:
         """User-Agent identificado que a política do Nominatim
