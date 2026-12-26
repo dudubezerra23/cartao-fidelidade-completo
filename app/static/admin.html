@@ -138,7 +138,10 @@
 <section class="card" id="customersCard">
   <div class="btn-row" style="justify-content:space-between">
     <div><h2>👥 Clientes</h2><p class="sub">Quem tem cartão, quantos pontos e quem já pode resgatar.</p></div>
-    <input id="search" type="search" placeholder="🔎 Buscar nome, telefone ou código" style="max-width:340px">
+    <div class="btn-row">
+      <button id="exportCustomersBtn" class="hidden" title="Planilha com todos os clientes da sua loja e os pontos de cada um. Só você, ADM da loja, baixa esta lista.">⬇ Baixar lista de clientes</button>
+      <input id="search" type="search" placeholder="🔎 Buscar nome, telefone ou código" style="max-width:340px">
+    </div>
   </div>
   <div class="table-wrap"><table>
     <thead><tr><th>Cliente</th><th>Telefone</th><th>Código</th><th>Pontos</th><th>Situação</th><th>Validade</th><th>Ações</th></tr></thead>
@@ -883,6 +886,25 @@ $("#passwordForm").addEventListener("submit",async ev=>{ev.preventDefault();
     showMsg("Senha trocada. 🔑 Use a nova senha no próximo login.");
     if(me&&me.must_change_password)location.reload();
   }catch(e){showMsg(e.message,false)}});
+$("#exportCustomersBtn").addEventListener("click",async()=>{
+  if(!business)return;
+  try{
+    // A planilha é só do ADM da própria loja: o servidor confere
+    // o login e a loja; aqui só baixamos o arquivo gerado na hora.
+    const res=await fetch(`/api/businesses/${business.id}/customers/export.csv`,
+      {headers:{Authorization:"Bearer "+getToken()}});
+    if(!res.ok){const d=await res.json().catch(()=>({}));
+      throw new Error(d.detail||("Erro "+res.status))}
+    const blob=await res.blob();
+    const match=(res.headers.get("Content-Disposition")||"")
+      .match(/filename="([^"]+)"/);
+    const a=document.createElement("a");
+    a.href=URL.createObjectURL(blob);
+    a.download=match?match[1]:"clientes.csv";
+    document.body.appendChild(a);a.click();a.remove();
+    setTimeout(()=>URL.revokeObjectURL(a.href),4000);
+    showMsg("Lista de clientes baixada. ⬇ Guarde o arquivo com cuidado: tem nome e telefone dos seus clientes.");
+  }catch(e){showMsg(e.message,false)}});
 $("#search").addEventListener("input",e=>renderCustomers(e.target.value.trim().toLowerCase()));
 $("#refreshBtn").addEventListener("click",()=>{refresh();toast("Atualizado. ↻")});
 (async()=>{if(!getToken()){location.href="/";return}
@@ -909,9 +931,14 @@ $("#refreshBtn").addEventListener("click",()=>{refresh();toast("Atualizado. ↻"
     $("#logoMenuBtn").classList.remove("hidden");
     $("#designMenuBtn").classList.remove("hidden");
   }
-  if((me.role==="admin"||me.role==="superadmin")&&me.business_id)
+  if((me.role==="admin"||me.role==="superadmin")&&me.business_id){
     ["#settingsCard","#designCard","#locationCard","#alertsCard"]
     .forEach(id=>$(id).classList.remove("hidden"));
+    // Baixar a lista de clientes é só do ADM da própria loja:
+    // caixa não vê o botão e o ADM geral só vê na loja vinculada
+    // ao login dele — nunca nas lojas que ele gerencia.
+    $("#exportCustomersBtn").classList.remove("hidden");
+  }
   if(!me.business_id){
     // ADM geral sem loja própria: nada de operacional das outras lojas.
     ["#kpiGrid","#opsGrid","#customersCard"]

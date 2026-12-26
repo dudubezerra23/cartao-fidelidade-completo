@@ -56,7 +56,7 @@ mostrando quantos pontos faltam para o prêmio.
     cadastro ou da última compra/resgate, o que for mais recente)
     tem cadastro e pontos excluídos automaticamente e precisa se
     cadastrar de novo, do zero. A regra é avisada em faixa visível
-    na página de cadastro, está nos termos (versão `2026-12-26-v5`,
+    na página de cadastro, está nos termos (versão `2026-12-26-v6`,
     com o prazo da loja) e a data limite aparece no cartão do
     cliente e na lista de clientes do painel; cada compra renova o
     prazo. Se a loja encurtar o prazo, ninguém é apagado de
@@ -76,7 +76,22 @@ mostrando quantos pontos faltam para o prêmio.
     servidor — e a câmera desliga ao ler, ao fechar ou ao sair da
     tela. Sem permissão ou sem câmera, o painel explica e o código
     pode ser digitado. A cláusula da câmera está no aviso de
-    LGPD/termos (versão `2026-12-26-v5`).
+    LGPD/termos (versão `2026-12-26-v6`).
+14. **Baixar lista de clientes** — na seção 👥 Clientes do painel, o
+    botão **⬇ Baixar lista de clientes** gera na hora uma planilha
+    (CSV que abre no Excel e no Google Planilhas, com acentos
+    certos) com todos os clientes da loja: nome, telefone, pontos
+    atuais, meta, prêmio, quanto falta, situação (ativo, prêmio
+    liberado ou cartão desativado), data de cadastro, última
+    compra/pontuação e data limite de validade — ordenada por mais
+    pontos primeiro, depois nome. Sem código do cartão nem token.
+    **Só o ADM da própria loja baixa**: o caixa não vê o botão e o
+    servidor recusa (403); o **ADM geral não baixa nem vê a lista
+    das lojas que gerencia** — só a da loja vinculada ao login
+    dele, como ADM daquela loja. O arquivo não fica salvo em
+    endereço nenhum e a exportação fica registrada em auditoria
+    (quem baixou e quantos clientes, sem os dados no log). A
+    cláusula está no aviso de LGPD/termos (versão `2026-12-26-v6`).
 
 ## Papéis: ADM geral, ADM da loja e caixa
 
@@ -97,7 +112,9 @@ mostrando quantos pontos faltam para o prêmio.
   promove o usuário mais antigo do sistema. Depois que existe um
   ADM geral, nenhum ADM de loja é promovido.
 - **ADM da loja** (dono da loja cliente): regras, design, localização,
-  alertas, edição de dados com autorização e criação de caixas —
+  alertas, edição de dados com autorização, criação de caixas e
+  baixar a lista de clientes da própria loja (o ADM geral não tem
+  acesso a essa lista nas lojas gerenciadas; o caixa também não) —
   **somente da própria loja**. Não vê nem altera clientes, pontos,
   design, localização ou alertas de outra loja.
 - **Caixa**: só lança pontos e resgata prêmio na própria loja.
@@ -316,7 +333,7 @@ No painel, **somente a conta ADM (dono)** vê e altera:
   lugar certo. Se não encontrar, avisa em português e mantém a
   localização anterior. Loja antiga que só tinha coordenadas continua
   funcionando e pode trocar pelo endereço quando quiser. A cláusula
-  do aviso de proximidade está nos termos (versão `2026-12-26-v5`):
+  do aviso de proximidade está nos termos (versão `2026-12-26-v6`):
   quem percebe a proximidade é a Carteira do celular do cliente; o
   sistema não coleta a localização dele.
 - **⚙️ Regras da fidelidade** — nome, prêmio, meta, pontos por compra

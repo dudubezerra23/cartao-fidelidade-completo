@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import calendar
 import colorsys
+import csv
 import hashlib
 import html as html_lib
 import io
@@ -14,6 +15,7 @@ import threading
 from types import SimpleNamespace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import qrcode
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
@@ -255,6 +257,29 @@ def _slugify(text: str) -> str:
 
 def _iso(value) -> str | None:
     return value.isoformat() if value else None
+
+
+# Fuso da loja para datas mostradas/baixadas (validade, planilha).
+STORE_TZ = ZoneInfo("America/Bahia")
+
+
+def _date_br(value) -> str:
+    """Data dd/mm/aaaa no fuso da loja (banco guarda em UTC)."""
+    if value is None:
+        return ""
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    return value.astimezone(STORE_TZ).strftime("%d/%m/%Y")
+
+
+def _csv_cell(value) -> str:
+    """Texto seguro para planilha: célula que começa com =, +, -
+    ou @ vira fórmula no Excel/Planilhas; o apóstrofo na frente
+    mantém como texto (nome/telefone de cliente é texto livre)."""
+    text = "" if value is None else str(value)
+    if text[:1] in {"=", "+", "-", "@", "\t", "\r"}:
+        return "'" + text
+    return text
 
 
 # Logomarca da loja: PNG, JPG/JPEG ou WEBP de até 1 MB. SVG é
@@ -639,7 +664,7 @@ def apply_logo_palette(business: Business, image_bytes: bytes) -> bool:
 # Versão do aviso de privacidade/termos mostrada no cadastro. Se o
 # texto mudar, troque a versão: o aceite de cada cliente guarda qual
 # versão ele aceitou e quando.
-TERMS_VERSION = "2026-12-26-v5"
+TERMS_VERSION = "2026-12-26-v6"
 
 
 def terms_text(business_name: str, inactivity_months: int = 3) -> str:
@@ -654,7 +679,11 @@ def terms_text(business_name: str, inactivity_months: int = 3) -> str:
         "(por exemplo, avisar quando estiver perto de resgatar). Não "
         "vendemos seus dados nem usamos para outra finalidade.\n"
         "3. Como guardamos: nome e telefone ficam criptografados no banco "
-        "de dados e só a loja acessa, com login e senha.\n"
+        "de dados e só a loja acessa, com login e senha. O administrador "
+        "desta loja pode baixar a lista dos clientes dela (nome, "
+        "telefone e pontos) para cuidar do programa; essa lista é só "
+        "da loja, não é compartilhada com outras lojas nem com o "
+        "administrador do sistema.\n"
         "4. Seus direitos (LGPD): você pode pedir para ver, corrigir ou "
         "apagar seus dados a qualquer momento, falando com a loja. Se "
         "pedir para apagar, seu cartão e seus pontos são encerrados.\n"
@@ -2641,6 +2670,77 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "expires_at": _iso(customer_expires_at(db, c, business)),
                 "updated_at": _iso(c.updated_at)})
         return result
+
+    # ---------- planilha de clientes (só o ADM da própria loja) ----------
+    @app.get("/api/businesses/{business_id}/customers/export.csv")
+    def export_customers_csv(business_id: int,
+                             db: Session = Depends(get_db),
+                             admin: User = Depends(require_admin)):
+        """Baixa a lista de clientes DESTA loja em planilha (CSV).
+
+        Regra de Eduardo (2026-12-26): a lista é da loja. Só o ADM
+        da própria loja baixa — caixa leva 403 (require_admin) e o
+        ADM geral NÃO baixa nem vê a lista das lojas que gerencia:
+        ensure_business_access só libera a loja vinculada ao login
+        dele, onde ele é o ADM daquela loja, igual aos outros
+        donos. Nenhuma loja baixa clientes de outra.
+
+        O arquivo é gerado na hora, com login válido, e não fica
+        salvo em endereço nenhum. Sem código do cartão nem token
+        de aparelho: só nome, telefone, pontos e datas. Ordem:
+        mais pontos primeiro, depois nome (A-Z)."""
+        ensure_business_access(admin, business_id)
+        business = db.get(Business, business_id)
+        if business is None:
+            raise HTTPException(404, "loja não encontrada")
+        customers = db.scalars(select(Customer).where(
+            Customer.business_id == business.id)).all()
+        last_events = dict(db.execute(
+            select(PointEvent.customer_id,
+                   func.max(PointEvent.created_at)).where(
+                PointEvent.business_id == business.id).group_by(
+                PointEvent.customer_id)).all())
+        customers.sort(key=lambda c: (-(c.points or 0),
+                                      (c.name or "").casefold()))
+        buffer = io.StringIO()
+        # ";" e BOM UTF-8: abre no Excel e no Google Planilhas em
+        # pt-BR com os acentos certos, sem passo de importação.
+        writer = csv.writer(buffer, delimiter=";")
+        writer.writerow([
+            "Nome", "Telefone", "Pontos atuais", "Meta de pontos",
+            "Prêmio", "Faltam para o prêmio", "Situação",
+            "Data de cadastro", "Última compra/pontuação",
+            "Validade (data limite)"])
+        for c in customers:
+            goal = business.goal_points or 0
+            if c.card_active is False:
+                situacao = "Cartão desativado"
+            elif goal and (c.points or 0) >= goal:
+                situacao = "Ativo — prêmio liberado"
+            else:
+                situacao = "Ativo"
+            last = last_events.get(c.id) or c.created_at
+            writer.writerow([
+                _csv_cell(c.name), _csv_cell(c.phone),
+                c.points or 0, goal,
+                _csv_cell(business.reward_label),
+                max(0, goal - (c.points or 0)), situacao,
+                _date_br(c.created_at), _date_br(last),
+                _date_br(customer_expires_at(db, c, business))])
+        # Auditoria de quem baixou e quantos, sem gravar nenhum
+        # dado dos clientes no log.
+        audit(db, admin.username, "exportar_clientes",
+              f"{business.name}: {len(customers)} cliente(s)")
+        db.commit()
+        today = datetime.now(STORE_TZ).strftime("%Y-%m-%d")
+        filename = f"clientes-{business.slug}-{today}.csv"
+        return Response(
+            content=buffer.getvalue().encode("utf-8-sig"),
+            media_type="text/csv; charset=utf-8",
+            headers={
+                "Content-Disposition":
+                    f'attachment; filename="{filename}"',
+                "Cache-Control": "no-store"})
 
     # ---------- desativar/reativar o cartão de UM cliente ----------
     @app.patch("/api/customers/{card_code}/active")

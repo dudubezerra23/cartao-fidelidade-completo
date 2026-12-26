@@ -1179,7 +1179,7 @@ def test_aviso_expiracao_no_cadastro_cartao_e_termos(client):
     assert "3 meses sem comprar" in public["inactivity_notice"]
     assert "excluídos" in public["inactivity_notice"]
     assert "3 meses sem comprar/pontuar" in public["terms_text"]
-    assert public["terms_version"] == "2026-12-26-v5"
+    assert public["terms_version"] == "2026-12-26-v6"
     # Faixa visível na página de cadastro, sem travar o formulário.
     page = client.get("/loja/acai-do-cais").text
     assert "Validade do cartão" in page
@@ -1360,7 +1360,7 @@ def test_logomarca_recusa_formato_invalido_e_grande_demais(client):
 
 def test_termos_v4_com_clausula_da_camera_e_validade_da_loja(client):
     public = client.get("/api/public/businesses/acai-do-cais").json()
-    assert public["terms_version"] == "2026-12-26-v5"
+    assert public["terms_version"] == "2026-12-26-v6"
     terms = public["terms_text"]
     # Regra dos 3 meses continua, e entra a cláusula da câmera.
     assert "3 meses sem comprar/pontuar" in terms
@@ -1372,7 +1372,7 @@ def test_termos_v4_com_clausula_da_camera_e_validade_da_loja(client):
     card = signup(client)
     admin = login(client)
     customers = client.get("/api/customers", headers=admin).json()
-    assert customers[0]["terms_version"] == "2026-12-26-v5"
+    assert customers[0]["terms_version"] == "2026-12-26-v6"
     assert card["customer"]["card_code"] == customers[0]["card_code"]
 
 
@@ -2654,7 +2654,7 @@ def test_localizacao_so_por_endereco_com_geocodificacao(
 
     # Termos com cláusula de proximidade, versão nova.
     public = client.get("/api/public/businesses/acai-do-cais").json()
-    assert public["terms_version"] == "2026-12-26-v5"
+    assert public["terms_version"] == "2026-12-26-v6"
     assert "perto do endereço da loja" in public["terms_text"]
     assert "não coletam" in public["terms_text"]
 
@@ -3177,3 +3177,117 @@ def test_smtp_continua_e_timeout_e_conexao_bloqueada(
     with pytest.raises(EmailSendFailed) as excinfo:
         send_email(settings, "loja@exemplo.com", "Assunto", "Corpo")
     assert excinfo.value.reason == "conexao_bloqueada"
+
+
+def test_exportar_clientes_so_adm_da_propria_loja(client, tmp_path):
+    """Planilha de clientes é da loja: só o ADM dela baixa. ADM
+    geral não baixa a das lojas gerenciadas (regra de Eduardo),
+    caixa não baixa e nenhuma loja baixa a de outra."""
+    import csv as csv_module
+
+    super_admin = login(client)  # ADM geral, vinculado à demo
+    created = create_store(client, super_admin).json()
+    demo = client.get("/api/businesses", headers=super_admin).json()[0]
+    store_admin = login(client, "pizzariaze", "pizza12345")
+
+    def signup_loja(slug, name, phone):
+        response = client.post(
+            f"/api/public/businesses/{slug}/signup",
+            json={"name": name, "phone": phone, "accept_terms": True})
+        assert response.status_code == 201, response.text
+        return response.json()["customer"]
+
+    jose = signup_loja("pizzaria-do-ze", "José Açúcar",
+                       "+55 71 98888-0001")
+    ana = signup_loja("pizzaria-do-ze", "Ana Beatriz",
+                      "(71) 97777-0002")
+    signup(client, name="Cliente da Demo", phone="(71) 96666-0003")
+    client.post("/api/points/add", headers=store_admin,
+                json={"card_code": jose["card_code"], "points": 4})
+    client.patch(f"/api/customers/{ana['card_code']}/active",
+                 headers=store_admin, json={"active": False})
+
+    url = f"/api/businesses/{created['id']}/customers/export.csv"
+    response = client.get(url, headers=store_admin)
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"].startswith("text/csv")
+    disposition = response.headers["content-disposition"]
+    assert "clientes-pizzaria-do-ze-" in disposition
+    assert disposition.endswith('.csv"')
+    # BOM UTF-8: Excel/Planilhas abrem com os acentos certos.
+    assert response.content.startswith(b"\xef\xbb\xbf")
+    text = response.content.decode("utf-8-sig")
+    rows = list(csv_module.DictReader(io.StringIO(text),
+                                      delimiter=";"))
+    assert [r["Nome"] for r in rows] == ["José Açúcar", "Ana Beatriz"]
+    assert rows[0]["Pontos atuais"] == "5"  # boas-vindas + 4
+    assert rows[0]["Meta de pontos"] == "8"
+    assert rows[0]["Prêmio"] == "uma pizza grátis"
+    assert rows[0]["Faltam para o prêmio"] == "3"
+    assert rows[0]["Situação"] == "Ativo"
+    # Telefone com + não vira fórmula na planilha.
+    assert rows[0]["Telefone"] == "'+55 71 98888-0001"
+    assert rows[1]["Situação"] == "Cartão desativado"
+    assert rows[0]["Data de cadastro"]
+    assert rows[0]["Última compra/pontuação"]
+    assert rows[0]["Validade (data limite)"]
+    # Sem código do cartão, sem token, sem cliente de outra loja.
+    assert jose["card_code"] not in text
+    assert ana["card_code"] not in text
+    assert "Cliente da Demo" not in text
+
+    # ADM geral NÃO baixa a lista da loja gerenciada...
+    assert client.get(url, headers=super_admin).status_code == 403
+    # ...mas baixa a da loja vinculada ao login dele, como ADM dela.
+    own = client.get(
+        f"/api/businesses/{demo['id']}/customers/export.csv",
+        headers=super_admin)
+    assert own.status_code == 200, own.text
+    own_text = own.content.decode("utf-8-sig")
+    assert "Cliente da Demo" in own_text
+    assert "José Açúcar" not in own_text
+    # Caixa não baixa nem a da própria loja.
+    client.post("/api/users", headers=store_admin, json={
+        "username": "caixapizza", "password": "caixa12345",
+        "role": "caixa"})
+    caixa = login(client, "caixapizza", "caixa12345")
+    assert client.get(url, headers=caixa).status_code == 403
+    # ADM de uma loja não baixa a de outra; sem login, 401.
+    assert client.get(
+        f"/api/businesses/{demo['id']}/customers/export.csv",
+        headers=store_admin).status_code == 403
+    assert client.get(url).status_code == 401
+
+    # Botão no painel, escondido até o JS liberar para o ADM com
+    # loja vinculada (caixa e ADM geral sem loja não veem).
+    page = client.get("/admin").text
+    assert "⬇ Baixar lista de clientes" in page
+    assert 'id="exportCustomersBtn" class="hidden"' in page
+
+    # Auditoria registra quem baixou e quantos, sem dado de cliente.
+    raw = sqlite3.connect(tmp_path / "fidelidade.db")
+    audits = raw.execute(
+        "SELECT action, detail FROM audit_logs "
+        "WHERE action='exportar_clientes'").fetchall()
+    assert len(audits) == 2
+    dump = str(audits)
+    assert "José" not in dump and "98888" not in dump
+
+
+def test_exportar_clientes_loja_vazia_e_termos(client):
+    super_admin = login(client)
+    created = create_store(client, super_admin).json()
+    store_admin = login(client, "pizzariaze", "pizza12345")
+    response = client.get(
+        f"/api/businesses/{created['id']}/customers/export.csv",
+        headers=store_admin)
+    assert response.status_code == 200, response.text
+    lines = response.content.decode("utf-8-sig").strip().splitlines()
+    assert len(lines) == 1  # só o cabeçalho
+    assert lines[0].startswith("Nome;Telefone;Pontos atuais")
+    # Termos avisam da lista da loja, sem compartilhar com o
+    # administrador do sistema.
+    public = client.get("/api/public/businesses/pizzaria-do-ze").json()
+    assert public["terms_version"] == "2026-12-26-v6"
+    assert "baixar a lista dos clientes dela" in public["terms_text"]
+    assert "administrador do sistema" in public["terms_text"]
