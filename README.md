@@ -499,7 +499,10 @@ Fideliza; ADM geral não troca logo de loja gerenciada). A logo
 completa (680 px) e o símbolo (192 px) ficam embutidos como texto
 base64 em `app/brand.py` e são servidos como PNG nas URLs
 `/static/fideliza-logo.png`, `/static/favicon.png` e
-`/favicon.ico`, sem arquivo binário no repositório.
+`/favicon.ico`, sem arquivo binário no repositório. Os PNGs têm
+fundo transparente (canal alfa), para a logo não mostrar o
+quadrado da foto sobre o fundo da tela de login; como as letras
+são brancas, a logo completa deve ficar sobre fundo escuro.
 
 Atualização 2026-12-26 (design da tela de login): a página
 inicial/login da loja ganhou o visual verde escuro e dourado da

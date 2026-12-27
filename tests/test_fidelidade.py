@@ -3330,13 +3330,24 @@ def test_logo_fideliza_e_a_marca_padrao_do_produto(client):
     assert logo.status_code == 200
     assert logo.headers["content-type"].startswith("image/png")
     assert logo.content == FIDELIZA_LOGO_PNG
-    assert Image.open(io.BytesIO(logo.content)).size == (680, 203)
+    logo_img = Image.open(io.BytesIO(logo.content))
+    assert logo_img.size == (680, 185)
+    # Fundo transparente de verdade (pedido de Eduardo em
+    # 2026-12-26): canal alfa e cantos transparentes, sem o
+    # quadrado da foto sobre o fundo da tela de login.
+    assert logo_img.mode == "RGBA"
+    for canto in [(0, 0), (679, 0), (0, 184), (679, 184)]:
+        assert logo_img.getpixel(canto)[3] == 0
     for rota in ("/static/favicon.png", "/favicon.ico"):
         simbolo = client.get(rota)
         assert simbolo.status_code == 200, rota
         assert simbolo.headers["content-type"].startswith("image/png")
         assert simbolo.content == FIDELIZA_SYMBOL_PNG
-        assert Image.open(io.BytesIO(simbolo.content)).size == (192, 192)
+        simbolo_img = Image.open(io.BytesIO(simbolo.content))
+        assert simbolo_img.size == (192, 192)
+        assert simbolo_img.mode == "RGBA"
+        for canto in [(0, 0), (191, 0), (0, 191), (191, 191)]:
+            assert simbolo_img.getpixel(canto)[3] == 0
     admin = client.get("/admin").text
     assert "<title>Fideliza — Painel da Loja</title>" in admin
     assert 'alt="Fideliza"' in admin
