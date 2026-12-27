@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Fideliza — Painel da Loja</title><link rel="icon" type="image/png" href="/static/favicon.png?v=2026-12-26-fideliza"><link rel="apple-touch-icon" href="/static/favicon.png?v=2026-12-26-fideliza">
-<link rel="stylesheet" href="/static/app.css?v=2026-12-26-email-api">
+<link rel="stylesheet" href="/static/app.css?v=2026-12-27-painel-design-login">
 </head>
-<body>
+<body class="panel-page">
 <div class="shell">
 <header class="topbar">
   <div class="brand"><button type="button" class="logo" id="brandLogo" title="Trocar a logomarca da loja" aria-label="Trocar a logomarca da loja"><img src="/static/favicon.png?v=2026-12-26-fideliza" alt="Fideliza"></button>
@@ -232,7 +232,7 @@
 <p class="footer-note">🔒 Nome e telefone dos clientes ficam criptografados no banco.</p>
 </div>
 
-<script src="/static/app.js?v=2026-12-26-email-api"></script>
+<script src="/static/app.js?v=2026-12-27-painel-design-login"></script>
 <script src="/static/jsQR.js?v=2026-12-25-icone-aba"></script>
 <script>
 let me=null,business=null,customers=[];
@@ -271,9 +271,10 @@ async function refresh(){
     $("#stIssued").textContent=summary.points_issued;
     $("#stRedeemed").textContent=summary.rewards_redeemed;
     business=businesses.find(b=>b.id===me.business_id)||null;
-    // Telas com as cores da loja (logomarca ou ajuste manual);
-    // sem loja/tema, cores padrão do sistema.
-    applyTheme(business?business.theme:null);
+    // Painel no design da tela de login: sem logomarca própria,
+    // tema Fideliza verde/dourado; com logomarca, as cores
+    // predominantes dela (automático ou ajuste manual).
+    applyPanelTheme(business);
     customers=list;renderCustomers($("#search").value.trim().toLowerCase());
     if(business){
       const qr=await api(`/api/businesses/${business.slug}/register-qr`);
@@ -281,9 +282,11 @@ async function refresh(){
       const fill=(formId,keys)=>{const f=$(formId);for(const k of keys)if(f[k])f[k].value=business[k]??""};
       fill("#businessForm",["name","reward_label","goal_points","points_per_purchase","welcome_points","inactivity_months"]);
       fill("#designForm",["logo_text","background_color","foreground_color","label_color","strip_symbol"]);
-      const theme=business.theme||{};
-      $("#designForm").theme_primary.value=theme.primary||"#1d7a4f";
-      $("#designForm").theme_background.value=theme.background||"#f6f2e9";
+      const panelTheme=applyPanelTheme(business);
+      $("#designForm").theme_primary.value=panelTheme.primary||"#f5b921";
+      $("#designForm").theme_background.value=panelTheme.background||"#04240f";
+      $("#designForm").dataset.themePrimary=$("#designForm").theme_primary.value;
+      $("#designForm").dataset.themeBackground=$("#designForm").theme_background.value;
       renderThemeStatus();
       fill("#locationForm",["address","max_distance_m","relevant_text"]);renderLocationStatus();
       updateDesignPreview();renderLogo();
@@ -694,8 +697,8 @@ function renderThemeStatus(){
     :source==="manual"
     ?"🎨 Cores atuais: ajustadas manualmente por você. Toque em "+
      "Usar cores da logomarca para voltar ao automático."
-    :"🎨 Cores atuais: padrão do sistema. Salve a logomarca para "+
-     "as telas ganharem as cores da loja.";
+    :"🎨 Cores atuais: padrão Fideliza (verde e dourado) no painel. "+
+     "Salve a logomarca para as telas ganharem as cores da loja.";
   $("#themeFromLogoBtn").disabled=!business.has_logo;
 }
 $("#themeFromLogoBtn").addEventListener("click",async()=>{
@@ -827,6 +830,13 @@ $("#designForm").addEventListener("input",updateDesignPreview);
 $("#designForm").addEventListener("submit",async ev=>{ev.preventDefault();
   const body=Object.fromEntries(new FormData(ev.target));
   body.logo_text=body.logo_text||null;body.strip_symbol=body.strip_symbol||"★";
+  // Só vira ajuste manual se o ADM realmente mudar as cores:
+  // salvar símbolo/texto sem tocar nas cores mantém o tema
+  // Fideliza (ou o automático da logomarca) como está.
+  if(body.theme_primary===ev.target.dataset.themePrimary)
+    delete body.theme_primary;
+  if(body.theme_background===ev.target.dataset.themeBackground)
+    delete body.theme_background;
   try{await saveBusiness(body,"Design e cores salvos. 🎨 As telas já estão com as suas cores.")}
   catch(e){showMsg(e.message,false)}});
 $("#locationForm").addEventListener("submit",async ev=>{ev.preventDefault();
