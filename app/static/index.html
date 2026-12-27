@@ -1,33 +1,75 @@
 <!doctype html><html lang="pt-BR"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Fideliza — Entrar</title><link rel="icon" type="image/png" href="/static/favicon.png?v=2026-12-26-fideliza"><link rel="apple-touch-icon" href="/static/favicon.png?v=2026-12-26-fideliza"><link rel="stylesheet" href="/static/app.css?v=2026-12-26-recuperacao-senha"></head>
-<body><main class="narrow" style="margin-top:6vh">
-<div class="brand" style="justify-content:center;text-align:center"><div>
+<title>Fideliza — Entrar</title><link rel="icon" type="image/png" href="/static/favicon.png?v=2026-12-26-fideliza"><link rel="apple-touch-icon" href="/static/favicon.png?v=2026-12-26-fideliza"><link rel="stylesheet" href="/static/app.css?v=2026-12-26-recuperacao-senha">
+<style>
+/* Novo design da tela de login aprovado por Eduardo em 2026-12-26:
+   só nesta página. Painel, páginas do cliente e lojas novas não
+   mudam. Brilho neon suavizado para leitura no celular sob sol. */
+body.login-page{background:#04240f;color:#f4fbf2;min-height:100svh;position:relative;overflow-x:hidden}
+body.login-page::before,body.login-page::after{content:"";position:fixed;pointer-events:none;z-index:0}
+body.login-page::before{inset:-22% -35% auto auto;width:78vw;height:58vh;border-radius:50%;background:radial-gradient(closest-side,rgba(34,197,94,.34),rgba(21,128,61,.16) 55%,transparent 72%);transform:rotate(-18deg)}
+body.login-page::after{inset:auto auto -26% -38%;width:86vw;height:62vh;border-radius:50%;background:radial-gradient(closest-side,rgba(250,204,21,.16),rgba(34,197,94,.20) 48%,transparent 72%);transform:rotate(16deg)}
+.login-shell{position:relative;z-index:1;max-width:560px;margin:auto;padding:34px 18px 42px}
+.login-brand{text-align:center}
+.login-brand .product-logo{width:min(430px,92vw);margin:0 auto 16px;border-radius:0;box-shadow:none}
+.login-tagline{color:#e7f6e4;font-size:17px;line-height:1.45;margin:0 auto;max-width:500px}
+.login-card{margin-top:28px;background:linear-gradient(165deg,rgba(8,61,27,.94),rgba(4,38,17,.96));border:1.5px solid rgba(74,222,128,.55);border-radius:30px;padding:28px 24px 24px;box-shadow:0 18px 44px rgba(0,0,0,.38),0 0 0 1px rgba(187,247,208,.08),0 0 22px rgba(34,197,94,.16)}
+.login-card h2{font-size:27px;line-height:1.2;color:#fff}
+.login-card .sub{color:#d7ecd2;font-size:16px;margin-top:8px}
+.login-card label{color:#fff;font-size:16px}
+.login-field{position:relative;display:block}
+.login-field>svg{position:absolute;left:15px;top:50%;width:21px;height:21px;transform:translateY(-50%);color:#cfe8cb;pointer-events:none}
+.login-field input{background:rgba(255,255,255,.045);border:1.5px solid rgba(220,252,231,.42);color:#fff;border-radius:16px;padding:15px 48px 15px 46px;font-size:16px;min-height:54px}
+.login-field input::placeholder{color:#b9cdb4;opacity:1}
+.login-field input:focus{outline:3px solid rgba(250,204,21,.75);outline-offset:2px;border-color:#facc15}
+.login-eye{position:absolute;right:6px;top:50%;transform:translateY(-50%);width:44px;height:44px;padding:0;justify-content:center;border:0;background:transparent;color:#e7f6e4}
+.login-eye svg{width:23px;height:23px}
+.login-enter{justify-content:center;width:100%;min-height:58px;border:0;border-radius:999px;background:linear-gradient(180deg,#fde047,#f59e0b);color:#173006;font-size:19px;box-shadow:0 10px 24px rgba(245,158,11,.28)}
+.login-forgot{justify-content:center;width:100%;min-height:54px;border-radius:999px;background:transparent;border:1.5px solid rgba(74,222,128,.72);color:#fff;font-size:16px}
+.login-card .msg{color:#fff}
+.login-card .msg.bad{color:#fecaca;background:rgba(127,29,29,.42);border:1px solid rgba(254,202,202,.55);border-radius:14px;padding:10px 12px}
+.login-card .msg.ok{color:#bbf7d0}
+.login-card small{color:#d7ecd2}
+.login-foot{text-align:center;margin-top:26px;color:#e7f6e4}
+.login-shield{display:flex;align-items:center;gap:14px;justify-content:center;color:#4ade80;margin-bottom:12px}
+.login-shield::before,.login-shield::after{content:"";height:1px;flex:1;background:linear-gradient(90deg,transparent,rgba(74,222,128,.55))}
+.login-shield::after{background:linear-gradient(90deg,rgba(74,222,128,.55),transparent)}
+.login-shield svg{width:34px;height:34px}
+.login-foot p{margin:6px 0}
+.login-foot .powered{color:#86efac;font-size:14px;margin-top:14px}
+@media(max-width:420px){.login-shell{padding-top:24px}.login-card{padding:24px 18px 20px;border-radius:26px}.login-card h2{font-size:25px}.login-tagline{font-size:16px}}
+</style></head>
+<body class="login-page"><main class="login-shell">
+<div class="login-brand">
 <img class="product-logo" src="/static/fideliza-logo.png?v=2026-12-26-fideliza" alt="Fideliza"><h1 class="sr-only">Fideliza</h1>
-<p class="sub">O cartão de pontos que mora na Carteira do celular do cliente — sem app, sem papel, e aparece na tela quando ele está perto da loja.</p></div></div>
-<section class="card"><h2>👋 Área da loja</h2>
+<p class="login-tagline">O cartão de pontos que mora na Carteira do celular do cliente — sem app, sem papel, e aparece na tela quando ele está perto da loja.</p></div>
+<section class="login-card"><h2>👋 Área da loja</h2>
 <p class="sub">Dono e caixa entram aqui para lançar pontos, resgatar prêmios e ver os clientes.</p>
-<form id="loginForm" class="stack" style="margin-top:14px">
-<label>Usuário<input name="username" required autocomplete="username" autofocus></label>
-<label>Senha<input name="password" type="password" required autocomplete="current-password"></label>
-<button class="primary" style="justify-content:center">Entrar →</button></form>
-<p style="margin-top:10px"><button type="button" id="forgotToggle">Esqueci minha senha</button></p>
+<form id="loginForm" class="stack" style="margin-top:20px">
+<label>Usuário<span class="login-field"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/></svg><input name="username" required autocomplete="username" autofocus placeholder="Digite seu usuário"></span></label>
+<label>Senha<span class="login-field"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg><input id="loginPassword" name="password" type="password" required autocomplete="current-password" placeholder="Digite sua senha"><button type="button" class="login-eye" id="togglePassword" aria-label="Mostrar senha" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg></button></span></label>
+<button class="login-enter">Entrar →</button></form>
+<p style="margin-top:14px"><button type="button" class="login-forgot" id="forgotToggle">Esqueci minha senha</button></p>
 <div id="forgotBox" class="hidden">
 <p class="sub">Informe seu usuário ou o e-mail cadastrado da loja: enviamos um código de 6 dígitos para esse e-mail e você cria uma senha nova.</p>
 <form id="forgotForm" class="stack" style="margin-top:10px">
 <label>Usuário ou e-mail da loja<input name="identifier" required autocomplete="username" placeholder="Ex.: pizzariaze ou loja@exemplo.com"></label>
-<button style="justify-content:center">Enviar código para o e-mail</button></form>
+<button class="login-forgot">Enviar código para o e-mail</button></form>
 <form id="resetForm" class="stack hidden" style="margin-top:14px">
 <label>Código de 6 dígitos do e-mail<input name="code" required inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="000000"></label>
 <label>Nova senha<input name="new_password" type="password" required minlength="8" autocomplete="new-password" placeholder="Mínimo 8 caracteres"></label>
 <label>Confirmar nova senha<input name="confirm_password" type="password" required minlength="8" autocomplete="new-password"></label>
-<button class="primary" style="justify-content:center">Criar senha nova</button></form>
+<button class="login-enter">Criar senha nova</button></form>
 </div>
-<p class="msg" id="msg"></p>
-<small>Cliente? Leia o QR Code no caixa da loja para pegar seu cartão.</small><p class="powered">Fideliza · cartão fidelidade na carteira do celular</p></section>
+<p class="msg" id="msg" role="alert"></p>
+</section>
+<footer class="login-foot"><div class="login-shield"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 3l7 3v5c0 5-3 8-7 10-4-2-7-5-7-10V6l7-3Z"/><path d="m9 12 2 2 4-4"/></svg></div>
+<p>Cliente? Leia o QR Code no caixa da loja para pegar seu cartão.</p>
+<p class="powered">Fideliza · cartão fidelidade na carteira do celular</p></footer>
 </main><script src="/static/app.js?v=2026-12-26-recuperacao-senha"></script><script>
 if(getToken())api("/api/auth/me").then(()=>location.href="/admin").catch(()=>setToken(""));
 function say(t,ok){$("#msg").textContent=t;$("#msg").className="msg "+(ok?"ok":"bad")}
+$("#togglePassword").addEventListener("click",()=>{const input=$("#loginPassword"),show=input.type==="password";input.type=show?"text":"password";$("#togglePassword").setAttribute("aria-pressed",show);$("#togglePassword").setAttribute("aria-label",show?"Ocultar senha":"Mostrar senha");input.focus()});
 $("#loginForm").addEventListener("submit",async ev=>{ev.preventDefault();
 try{const d=await api("/api/auth/login",{method:"POST",body:JSON.stringify(Object.fromEntries(new FormData(ev.target)))});
 setToken(d.token);location.href="/admin"}catch(e){say(e.message,false)}});

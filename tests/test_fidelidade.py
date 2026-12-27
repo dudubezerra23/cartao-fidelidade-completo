@@ -3369,3 +3369,26 @@ def test_logo_fideliza_e_a_marca_padrao_do_produto(client):
     pagina = client.get("/loja/pizzaria-do-ze").text
     assert 'id="storeLogo" src="/static/favicon.png?v=2026-12-26-fideliza"' in pagina
     assert f'rel="icon" type="image/png" href="/static/favicon.png?v=2026-12-26-fideliza"' in pagina
+
+
+def test_novo_design_so_na_tela_de_login(client):
+    """Design aprovado por Eduardo em 2026-12-26 só para a tela de
+    login/página inicial; lojas novas e páginas do cliente não mudam."""
+    home = client.get("/").text
+    assert 'class="login-page"' in home
+    assert "👋 Área da loja" in home
+    assert "Dono e caixa entram aqui para lançar pontos, resgatar prêmios e ver os clientes." in home
+    assert 'placeholder="Digite seu usuário"' in home
+    assert 'placeholder="Digite sua senha"' in home
+    assert 'id="togglePassword"' in home
+    assert 'aria-label="Mostrar senha"' in home
+    assert "Entrar →" in home
+    assert "Esqueci minha senha" in home
+    assert "Cliente? Leia o QR Code no caixa da loja para pegar seu cartão." in home
+    assert "Fideliza · cartão fidelidade na carteira do celular" in home
+    # Escopo estrito: o visual do login não vaza para painel nem
+    # para as páginas da loja/cliente.
+    for rota in ("/admin", "/loja/acai-do-cais"):
+        pagina = client.get(rota).text
+        assert "login-page" not in pagina, rota
+        assert "👋 Área da loja" not in pagina, rota
