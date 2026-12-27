@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Fideliza — Painel da Loja</title><link rel="icon" type="image/png" href="/static/favicon.png?v=2026-12-26-fideliza"><link rel="apple-touch-icon" href="/static/favicon.png?v=2026-12-26-fideliza">
-<link rel="stylesheet" href="/static/app.css?v=2026-12-27-painel-design-login">
+<link rel="stylesheet" href="/static/app.css?v=2026-12-27-painel-claro-suave">
 </head>
-<body class="panel-page">
+<body>
 <div class="shell">
 <header class="topbar">
   <div class="brand"><button type="button" class="logo" id="brandLogo" title="Trocar a logomarca da loja" aria-label="Trocar a logomarca da loja"><img src="/static/favicon.png?v=2026-12-26-fideliza" alt="Fideliza"></button>
@@ -232,7 +232,7 @@
 <p class="footer-note">🔒 Nome e telefone dos clientes ficam criptografados no banco.</p>
 </div>
 
-<script src="/static/app.js?v=2026-12-27-painel-design-login"></script>
+<script src="/static/app.js?v=2026-12-27-painel-claro-suave"></script>
 <script src="/static/jsQR.js?v=2026-12-25-icone-aba"></script>
 <script>
 let me=null,business=null,customers=[];
@@ -271,10 +271,12 @@ async function refresh(){
     $("#stIssued").textContent=summary.points_issued;
     $("#stRedeemed").textContent=summary.rewards_redeemed;
     business=businesses.find(b=>b.id===me.business_id)||null;
-    // Painel no design da tela de login: sem logomarca própria,
-    // tema Fideliza verde/dourado; com logomarca, as cores
-    // predominantes dela (automático ou ajuste manual).
-    applyPanelTheme(business);
+    // Painel claro e suave (visual anterior, leve para os olhos
+    // no caixa o dia inteiro; o design verde escuro/dourado fica
+    // só na tela de login, decisão de Eduardo em 2026-12-27).
+    // Telas com as cores da loja (logomarca ou ajuste manual);
+    // sem loja/tema, cores padrão do sistema.
+    applyTheme(business?business.theme:null);
     customers=list;renderCustomers($("#search").value.trim().toLowerCase());
     if(business){
       const qr=await api(`/api/businesses/${business.slug}/register-qr`);
@@ -282,9 +284,9 @@ async function refresh(){
       const fill=(formId,keys)=>{const f=$(formId);for(const k of keys)if(f[k])f[k].value=business[k]??""};
       fill("#businessForm",["name","reward_label","goal_points","points_per_purchase","welcome_points","inactivity_months"]);
       fill("#designForm",["logo_text","background_color","foreground_color","label_color","strip_symbol"]);
-      const panelTheme=applyPanelTheme(business);
-      $("#designForm").theme_primary.value=panelTheme.primary||"#f5b921";
-      $("#designForm").theme_background.value=panelTheme.background||"#04240f";
+      const theme=business.theme||{};
+      $("#designForm").theme_primary.value=theme.primary||"#1d7a4f";
+      $("#designForm").theme_background.value=theme.background||"#f6f2e9";
       $("#designForm").dataset.themePrimary=$("#designForm").theme_primary.value;
       $("#designForm").dataset.themeBackground=$("#designForm").theme_background.value;
       renderThemeStatus();

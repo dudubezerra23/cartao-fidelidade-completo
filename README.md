@@ -514,18 +514,17 @@ design vale só para a tela de login: painel, páginas do cliente,
 temas e lojas novas não mudam (loja nova continua nascendo com a
 logo Fideliza como logomarca inicial, trocável pelo ADM da loja).
 
-Atualização 2026-12-27 (design do painel): o painel da loja
-(`/admin` logado) ganhou o mesmo design da tela de login
-Fideliza — fundo verde escuro com brilhos suaves, cartões
-arredondados com borda luminosa, botões de destaque dourados e
-campos grandes tocáveis no celular. Loja sem logomarca própria
-(nascendo Fideliza), loja que removeu a logomarca e ADM geral
-sem loja vinculada usam o tema Fideliza verde/dourado no
-painel. Ao salvar a logomarca, o painel inteiro passa às cores
-predominantes dela pelo tema automático que já existia, no
-mesmo layout; ajuste manual de cores continua prevalecendo e
-salvar o design sem tocar nas cores não vira ajuste manual.
-Menu, pontos, QR pela câmera, clientes, alertas, regras,
-localização por endereço, exportação, ADM geral, permissões e
-isolamento entre lojas não mudam. Cadastro e cartão do cliente
-seguem como estavam.
+Atualização 2026-12-27 (painel claro e suave): Eduardo achou o
+painel no design verde escuro/dourado da tela de login pesado
+para os olhos e decidiu: "deixa esse design somente na tela de
+login". O design escuro fica só no login (aprovado por ele) e o
+painel da loja volta ao visual claro e suave anterior — fundo
+clarinho, cartões claros, leve para usar no caixa o dia inteiro
+—, mantendo o sistema de cores pela logomarca da loja como já
+funcionava (automático ao salvar a logomarca, ajuste manual
+prevalece, remover a logo volta ao tema padrão claro; salvar o
+design sem tocar nas cores não vira ajuste manual). Menu,
+pontos, QR pela câmera, clientes, alertas, regras, localização
+por endereço, exportação, ADM geral, permissões e isolamento
+entre lojas não mudam. Cadastro e cartão do cliente seguem como
+estavam.

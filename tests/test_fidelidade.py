@@ -2012,7 +2012,7 @@ def test_cores_automaticas_da_logomarca_e_ajuste_manual(client, tmp_path):
         "/loja/pizzaria-do-ze").text
     assert "applyTheme(data.business.theme" in client.get(
         f"/cartao/{card_b['customer']['card_code']}").text
-    assert "applyPanelTheme(business)" in client.get(
+    assert "applyTheme(business?business.theme:null)" in client.get(
         "/admin").text
     assert "function applyTheme" in client.get(
         "/static/app.js?v=2026-12-25-caixa-cliente-minimizar-design").text
@@ -3397,27 +3397,30 @@ def test_novo_design_so_na_tela_de_login(client):
     assert "Esqueci minha senha" in home
     assert "Cliente? Leia o QR Code no caixa da loja para pegar seu cartão." in home
     assert "Fideliza · cartão fidelidade na carteira do celular" in home
-    # O visual do login em si não vaza: painel tem o design
-    # próprio dele (panel-page, desde 2026-12-27) e a página da
-    # loja/cliente continua sem o cartão de login.
+    # O visual do login em si não vaza: painel claro e suave e
+    # página da loja/cliente sem o cartão de login. Eduardo
+    # aprovou o login escuro e decidiu em 2026-12-27 que esse
+    # design fica somente na tela de login.
     for rota in ("/admin", "/loja/acai-do-cais"):
         pagina = client.get(rota).text
         assert "login-page" not in pagina, rota
         assert "👋 Área da loja" not in pagina, rota
 
 
-def test_painel_no_design_do_login_com_cores_da_logomarca(client):
-    """Pedido de Eduardo em 2026-12-27: painel da loja no mesmo
-    design da tela de login Fideliza (verde escuro/dourado);
-    loja sem logomarca usa o tema Fideliza e, ao salvar a
-    logomarca, o painel inteiro segue as cores predominantes
-    dela pelo tema automático que já existia."""
+def test_painel_claro_suave_design_escuro_so_no_login(client):
+    """Eduardo achou o painel verde escuro/dourado (2026-12-27)
+    pesado para os olhos e decidiu: "deixa esse design somente
+    na tela de login". O painel volta ao visual claro e suave
+    anterior, mantendo o sistema de cores pela logomarca da
+    loja como já funcionava."""
     html = client.get("/admin").text
-    assert '<body class="panel-page">' in html
-    assert "/static/app.css?v=2026-12-27-painel-design-login" in html
-    assert "/static/app.js?v=2026-12-27-painel-design-login" in html
-    assert "applyPanelTheme(business)" in html
-    # Menu e operações continuam todos no painel novo.
+    assert "<body>" in html
+    assert "panel-page" not in html
+    assert "/static/app.css?v=2026-12-27-painel-claro-suave" in html
+    assert "/static/app.js?v=2026-12-27-painel-claro-suave" in html
+    assert "applyTheme(business?business.theme:null)" in html
+    assert "applyPanelTheme" not in html
+    # Menu e operações continuam todos no painel.
     for item in ("☰ Menu", "↻ Atualizar", "🖼 Logomarca",
                  "🎨 Design e cores", "⬇ Baixar lista de clientes",
                  ">Sair<", "➕ Lançar pontos da compra",
@@ -3427,39 +3430,39 @@ def test_painel_no_design_do_login_com_cores_da_logomarca(client):
                  "Endereço completo da loja"):
         assert item in html, item
     css = client.get(
-        "/static/app.css?v=2026-12-27-painel-design-login").text
-    assert "body.panel-page{" in css
-    assert "--bg:#04240f" in css and "--green:#f5b921" in css
-    assert "body.panel-page .card{" in css
-    assert "border-radius:28px" in css
-    assert "body.panel-page button.primary" in css
-    assert "linear-gradient(180deg,var(--panel-accent)" in css
-    assert "@media(max-width:640px)" in css
+        "/static/app.css?v=2026-12-27-painel-claro-suave").text
+    # Visual claro anterior: fundo clarinho, cartões claros,
+    # sem bloco escuro do painel nem brilho neon.
+    assert "--bg:#f6f2e9" in css and "--surface:#fffdf8" in css
+    assert "panel-page" not in css
+    assert "#04240f" not in css and "#083d1b" not in css
     app_js = client.get(
-        "/static/app.js?v=2026-12-27-painel-design-login").text
-    assert "const FIDELIZA_PANEL_THEME" in app_js
-    assert 'background:"#04240f"' in app_js
-    assert 'primary:"#f5b921"' in app_js
-    assert "function applyPanelTheme(business)" in app_js
-    assert 'source==="padrao"' in app_js
-    assert 'body.dataset.panelTheme' in app_js
-    # Páginas do cliente não ganham o design do painel.
-    for rota in ("/loja/acai-do-cais", "/"):
-        assert "panel-page" not in client.get(rota).text, rota
+        "/static/app.js?v=2026-12-27-painel-claro-suave").text
+    assert "function applyTheme(theme)" in app_js
+    assert "FIDELIZA_PANEL_THEME" not in app_js
+    assert "applyPanelTheme" not in app_js
+    # Login continua com o design escuro aprovado.
+    home = client.get("/").text
+    assert 'class="login-page"' in home
+    assert "👋 Área da loja" in home
+    assert "panel-page" not in client.get("/loja/acai-do-cais").text
 
     super_admin = login(client)
     store_b = create_store(client, super_admin).json()
     admin_b = login(client, "pizzariaze", "pizza12345")
-    # Loja nova sem logomarca: fonte padrão = painel Fideliza.
+    # Loja nova sem logomarca: tema padrão claro do sistema.
     mine = client.get("/api/businesses", headers=admin_b).json()[0]
     assert mine["has_logo"] is False
     assert mine["theme_source"] == "padrao"
+    assert mine["theme"]["dark"] is False
+    _assert_tema_legivel(mine["theme"])
     # Salvar design sem tocar nas cores não vira ajuste manual
     # (o formulário omite os campos de cor inalterados).
     assert "delete body.theme_primary" in html
     assert "delete body.theme_background" in html
 
-    # Ao salvar a logomarca, as cores dela mandam no painel.
+    # Ao salvar a logomarca, as cores dela mandam nas telas,
+    # como já funcionava antes do painel escuro.
     logo_escura = {"image_base64": _logo_duas_cores_base64(
         (20, 16, 12), (212, 160, 32))}
     sent = client.put(f"/api/businesses/{store_b['id']}/logo",
@@ -3469,10 +3472,11 @@ def test_painel_no_design_do_login_com_cores_da_logomarca(client):
     _assert_tema_legivel(sent.json()["theme"])
     mine = client.get("/api/businesses", headers=admin_b).json()[0]
     assert mine["theme"] == sent.json()["theme"]
-    # Isolamento: a loja do ADM geral segue no padrão Fideliza,
+    # Isolamento: a loja do ADM geral segue no padrão claro,
     # sem herdar as cores da logomarca da vizinha.
     demo = client.get("/api/businesses", headers=super_admin).json()[0]
     assert demo["theme_source"] == "padrao"
+    assert demo["theme"]["dark"] is False
     assert demo["theme"]["primary"] != mine["theme"]["primary"]
 
     # Ajuste manual continua prevalecendo sobre o automático.
@@ -3484,7 +3488,7 @@ def test_painel_no_design_do_login_com_cores_da_logomarca(client):
     assert manual["theme_source"] == "manual"
     _assert_tema_legivel(manual["theme"])
 
-    # Remover a logomarca volta ao padrão (painel Fideliza).
+    # Remover a logomarca volta ao padrão claro.
     removed = client.request(
         "DELETE", f"/api/businesses/{store_b['id']}/logo",
         headers=admin_b)
@@ -3493,10 +3497,10 @@ def test_painel_no_design_do_login_com_cores_da_logomarca(client):
     mine = client.get("/api/businesses", headers=admin_b).json()[0]
     assert mine["has_logo"] is False
     assert mine["theme_source"] == "padrao"
+    assert mine["theme"]["dark"] is False
 
-    # Permissões intactas no visual novo: caixa não vê design,
-    # logomarca nem lista de clientes; ADM geral não mexe na
-    # logomarca/cores da loja gerenciada.
+    # Permissões intactas: caixa não mexe em design/logomarca;
+    # ADM geral não mexe na logomarca/cores da loja gerenciada.
     client.post("/api/users", headers=admin_b, json={
         "username": "caixapizza", "password": "caixa12345",
         "role": "caixa"})
@@ -3510,7 +3514,7 @@ def test_painel_no_design_do_login_com_cores_da_logomarca(client):
     assert 'id="designMenuBtn" class="hidden"' in html
     assert 'id="logoMenuBtn" class="hidden"' in html
     assert 'id="exportCustomersBtn" class="hidden"' in html
-    # Caixa continua operando pontos no painel novo.
+    # Caixa continua operando pontos no painel claro.
     card = client.post(
         "/api/public/businesses/pizzaria-do-ze/signup",
         json={"name": "Maria Pizza", "phone": "(71) 96666-3333",
