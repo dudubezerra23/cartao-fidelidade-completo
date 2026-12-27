@@ -23,8 +23,7 @@ function renderStamps(el,points,goal,symbol){
   }
 }
 // Ícone da aba do navegador (favicon): logomarca da loja quando ela
-// tem uma; sem logo, o ícone padrão do sistema (estrela em fundo
-// verde). A URL da logo já vem com ?v= que muda a cada troca, então
+// tem uma; sem logo, o ícone padrão do produto (símbolo Fideliza). A URL da logo já vem com ?v= que muda a cada troca, então
 // o navegador busca o ícone novo sem limpar cache.
 // Tema de cores da loja: paleta reconhecida da logomarca (ou
 // ajustada manualmente pelo ADM) aplicada às telas — painel,
@@ -59,14 +58,14 @@ function paintLoyaltyCard(el,business){
     if(business.foreground_color)el.style.color=business.foreground_color;
   }
 }
-const DEFAULT_FAVICON="/static/favicon.svg?v=2026-12-25-icone-aba";
-const DEFAULT_TOUCH_ICON="/static/favicon.png?v=2026-12-25-icone-aba";
+const DEFAULT_FAVICON="/static/favicon.png?v=2026-12-26-fideliza";
+const DEFAULT_TOUCH_ICON="/static/favicon.png?v=2026-12-26-fideliza";
 function setFavicon(url){
   let link=document.querySelector('link[rel~="icon"]');
   if(!link){link=document.createElement("link");link.rel="icon";
     document.head.appendChild(link)}
   if(url){link.removeAttribute("type");link.href=url}
-  else{link.type="image/svg+xml";link.href=DEFAULT_FAVICON}
+  else{link.type="image/png";link.href=DEFAULT_FAVICON}
   let touch=document.querySelector('link[rel="apple-touch-icon"]');
   if(!touch){touch=document.createElement("link");
     touch.rel="apple-touch-icon";document.head.appendChild(touch)}

@@ -1,9 +1,9 @@
 <!doctype html><html lang="pt-BR"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Cartão Fidelidade Wallet — Entrar</title><link rel="icon" type="image/svg+xml" href="/static/favicon.svg?v=2026-12-25-icone-aba"><link rel="apple-touch-icon" href="/static/favicon.png?v=2026-12-25-icone-aba"><link rel="stylesheet" href="/static/app.css?v=2026-12-26-recuperacao-senha"></head>
+<title>Fideliza — Entrar</title><link rel="icon" type="image/png" href="/static/favicon.png?v=2026-12-26-fideliza"><link rel="apple-touch-icon" href="/static/favicon.png?v=2026-12-26-fideliza"><link rel="stylesheet" href="/static/app.css?v=2026-12-26-recuperacao-senha"></head>
 <body><main class="narrow" style="margin-top:6vh">
 <div class="brand" style="justify-content:center;text-align:center"><div>
-<div class="logo" style="margin:0 auto 10px">⭐</div><h1>Cartão Fidelidade Wallet</h1>
+<img class="product-logo" src="/static/fideliza-logo.png?v=2026-12-26-fideliza" alt="Fideliza"><h1 class="sr-only">Fideliza</h1>
 <p class="sub">O cartão de pontos que mora na Carteira do celular do cliente — sem app, sem papel, e aparece na tela quando ele está perto da loja.</p></div></div>
 <section class="card"><h2>👋 Área da loja</h2>
 <p class="sub">Dono e caixa entram aqui para lançar pontos, resgatar prêmios e ver os clientes.</p>
@@ -24,7 +24,7 @@
 <button class="primary" style="justify-content:center">Criar senha nova</button></form>
 </div>
 <p class="msg" id="msg"></p>
-<small>Cliente? Leia o QR Code no caixa da loja para pegar seu cartão.</small></section>
+<small>Cliente? Leia o QR Code no caixa da loja para pegar seu cartão.</small><p class="powered">Fideliza · cartão fidelidade na carteira do celular</p></section>
 </main><script src="/static/app.js?v=2026-12-26-recuperacao-senha"></script><script>
 if(getToken())api("/api/auth/me").then(()=>location.href="/admin").catch(()=>setToken(""));
 function say(t,ok){$("#msg").textContent=t;$("#msg").className="msg "+(ok?"ok":"bad")}

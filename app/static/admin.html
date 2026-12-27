@@ -3,13 +3,13 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Cartão Fidelidade — Painel da Loja</title><link rel="icon" type="image/svg+xml" href="/static/favicon.svg?v=2026-12-25-icone-aba"><link rel="apple-touch-icon" href="/static/favicon.png?v=2026-12-25-icone-aba">
+<title>Fideliza — Painel da Loja</title><link rel="icon" type="image/png" href="/static/favicon.png?v=2026-12-26-fideliza"><link rel="apple-touch-icon" href="/static/favicon.png?v=2026-12-26-fideliza">
 <link rel="stylesheet" href="/static/app.css?v=2026-12-26-email-api">
 </head>
 <body>
 <div class="shell">
 <header class="topbar">
-  <div class="brand"><button type="button" class="logo" id="brandLogo" title="Trocar a logomarca da loja" aria-label="Trocar a logomarca da loja">⭐</button>
+  <div class="brand"><button type="button" class="logo" id="brandLogo" title="Trocar a logomarca da loja" aria-label="Trocar a logomarca da loja"><img src="/static/favicon.png?v=2026-12-26-fideliza" alt="Fideliza"></button>
     <div><h1>Painel da Loja</h1><p class="sub" id="who">Carregando…</p></div></div>
   <div class="menu-wrap">
     <button id="menuBtn" aria-haspopup="menu" aria-expanded="false" aria-controls="menuPanel">☰ Menu</button>
@@ -75,14 +75,14 @@
 
 <section class="card hidden" id="logoCard">
   <div class="btn-row" style="justify-content:space-between">
-    <h2>🖼 Logomarca da loja <small>(no lugar da estrela ⭐)</small></h2>
+    <h2>🖼 Logomarca da loja <small>(no lugar da marca Fideliza)</small></h2>
     <button type="button" id="logoToggleBtn" aria-expanded="true" aria-controls="logoCardBody">Minimizar ▴</button>
   </div>
   <div id="logoCardBody">
-  <p class="sub" id="logoForWho">Aparece no topo deste painel, no lugar da estrela, no ícone da aba do navegador e nas páginas do cliente da loja. Sem logomarca, fica a estrela padrão.</p>
+  <p class="sub" id="logoForWho">Aparece no topo deste painel, no lugar da marca Fideliza, no ícone da aba do navegador e nas páginas do cliente da loja. Sem logomarca, fica a marca Fideliza.</p>
   <div class="btn-row" style="margin-top:12px;align-items:center">
     <img class="logo-preview hidden" id="logoPreview" alt="Prévia da logomarca da loja">
-    <span id="logoStarPreview" style="font-size:44px" title="Estrela padrão">⭐</span>
+    <img id="logoStarPreview" class="logo-preview" src="/static/favicon.png?v=2026-12-26-fideliza" alt="Marca Fideliza" title="Marca Fideliza">
     <label class="grow">1) Escolher a imagem da logomarca
       <input type="file" id="logoFile" accept="image/*"></label>
   </div>
@@ -175,7 +175,7 @@
     <button type="button" id="themeFromLogoBtn">🖼 Usar cores da logomarca</button>
   </div>
   <div class="loyalty-card" id="designPreview" style="margin:14px 0">
-    <img class="store-logo hidden" id="previewLogoImg" alt="Logomarca da loja">
+    <img class="store-logo" id="previewLogoImg" src="/static/favicon.png?v=2026-12-26-fideliza" alt="Fideliza">
     <div id="previewLogo" style="font-weight:800;font-size:22px">Sua Loja</div>
     <div class="points" style="font-size:34px">8/10 pontos</div>
     <div class="stamps" id="previewStamps">★★★★★★★★☆☆</div>
@@ -580,16 +580,17 @@ function renderLogo(){
   const ownUrl=business&&business.logo_url;
   setFavicon(ownUrl||null);
   $("#brandLogo").innerHTML=ownUrl
-    ?`<img src="${esc(ownUrl)}" alt="Logomarca da loja">`:"⭐";
+    ?`<img src="${esc(ownUrl)}" alt="Logomarca da loja">`:`<img src="/static/favicon.png?v=2026-12-26-fideliza" alt="Fideliza">`;
   const preview=$("#previewLogoImg");
-  if(ownUrl){preview.src=ownUrl;preview.classList.remove("hidden")}
-  else{preview.removeAttribute("src");preview.classList.add("hidden")}
+  if(ownUrl){preview.src=ownUrl;preview.alt="Logomarca da loja"}
+  else{preview.src="/static/favicon.png?v=2026-12-26-fideliza";preview.alt="Fideliza"}
+  preview.classList.remove("hidden")
   const target=currentLogoTarget();
   $("#logoForWho").textContent=target
     ?`Logomarca da loja ${target.name}: aparece no topo do painel `+
-     `dela, no lugar da estrela ⭐, no ícone da aba do navegador `+
+     `dela, no lugar da marca Fideliza, no ícone da aba do navegador `+
      `e nas páginas do cliente dela. `+
-     `Sem logomarca, fica a estrela padrão.`
+     `Sem logomarca, fica a marca Fideliza.`
     :"A logomarca é cuidada pelo ADM de cada loja, no painel dela.";
   const url=target&&target.logo_url;
   if(!pendingLogo){
@@ -795,14 +796,14 @@ $("#logoRemoveBtn").addEventListener("click",async()=>{
   const target=currentLogoTarget();
   if(!target)return;
   if(!confirm(`Remover a logomarca da loja ${target.name}? `+
-    `As telas voltam para a estrela padrão.`))return;
+    `As telas voltam para a marca Fideliza.`))return;
   try{
     await api(`/api/businesses/${target.id}/logo`,{method:"DELETE"});
     pendingLogo=null;$("#logoFile").value="";
     if(business&&business.id===target.id){
       business.logo_url=null;business.has_logo=false}
     renderLogo();
-    logoSay("Logomarca removida. ⭐ Voltou a estrela padrão.",true);
+    logoSay("Logomarca removida. Voltou a marca Fideliza.",true);
     refresh();
   }catch(e){logoSay("Não consegui remover: "+e.message,false)}
 });

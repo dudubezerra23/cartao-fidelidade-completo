@@ -1,4 +1,4 @@
-# Cartão Fidelidade Wallet
+# Fideliza — cartão fidelidade na carteira do celular
 
 Cartão fidelidade digital que mora na **Carteira do iPhone (Apple
 Wallet)** e no **Google Wallet (Android)** — sem baixar app e sem
@@ -489,3 +489,14 @@ o mesmo telefone na mesma loja em 15 minutos; depois a tela
 pede para aguardar ou falar com a loja (limite na memória do
 servidor, zera ao reiniciar). Edição de dados segue a mesma
 regra: nome repetido permitido, telefone duplicado bloqueado.
+
+Atualização 2026-12-26 (logo Fideliza em texto): a logomarca
+aprovada do produto é a marca padrão — página inicial/login com a
+logo completa, loja recém-criada nasce exibindo Fideliza no
+painel, nas páginas do cliente e no ícone da aba, e o ADM da loja
+troca pela própria logomarca quando quiser (remover volta à
+Fideliza; ADM geral não troca logo de loja gerenciada). A logo
+completa (680 px) e o símbolo (192 px) ficam embutidos como texto
+base64 em `app/brand.py` e são servidos como PNG nas URLs
+`/static/fideliza-logo.png`, `/static/favicon.png` e
+`/favicon.ico`, sem arquivo binário no repositório.

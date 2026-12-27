@@ -13,6 +13,9 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 from fastapi.testclient import TestClient
 
+from PIL import Image
+
+from app.brand import FIDELIZA_LOGO_PNG, FIDELIZA_SYMBOL_PNG
 from app.config import Settings, normalize_database_url
 from app.main import create_app
 
@@ -1542,14 +1545,14 @@ def test_icone_da_aba_e_a_logomarca_da_loja(client, tmp_path):
         json={"name": "Maria Pizza", "phone": "(71) 96666-3333",
               "accept_terms": True}).json()
     code_b = card_b["customer"]["card_code"]
-    padrao = "/static/favicon.svg?v=2026-12-25-icone-aba"
+    padrao = "/static/favicon.png?v=2026-12-26-fideliza"
 
     # Sem logo: todas as páginas abrem com o ícone padrão do sistema
     # e /favicon.ico responde a estrela, nunca o globo genérico.
     for path in ["/", "/admin", "/loja/pizzaria-do-ze",
                  f"/cartao/{code_b}"]:
         html = client.get(path).text
-        assert f'rel="icon" type="image/svg+xml" href="{padrao}"' in html
+        assert f'rel="icon" type="image/png" href="{padrao}"' in html
         assert 'rel="apple-touch-icon"' in html
     ico = client.get("/favicon.ico")
     assert ico.status_code == 200
@@ -1585,7 +1588,7 @@ def test_icone_da_aba_e_a_logomarca_da_loja(client, tmp_path):
         html = client.get(path).text
         assert f'rel="icon" href="{logo_url}"' in html
         assert f'rel="apple-touch-icon" href="{logo_url}"' in html
-        assert padrao not in html
+        assert f'rel="icon" type="image/png" href="{padrao}"' not in html
     assert padrao in client.get("/loja/acai-do-cais").text
     assert logo_url not in client.get("/loja/acai-do-cais").text
     # Painel: quem está logado na loja recebe a logo_url dela para o
@@ -1632,7 +1635,7 @@ def test_icone_da_aba_e_a_logomarca_da_loja(client, tmp_path):
         "DELETE", f"/api/businesses/{store_b['id']}/logo",
         headers=admin_b2).status_code == 200
     html = client2.get("/loja/pizzaria-do-ze").text
-    assert f'rel="icon" type="image/svg+xml" href="{padrao}"' in html
+    assert f'rel="icon" type="image/png" href="{padrao}"' in html
     assert "logo?v=" not in html
 
 
@@ -3312,3 +3315,57 @@ def test_exportar_clientes_loja_vazia_e_termos(client):
     assert public["terms_version"] == "2026-12-26-v6"
     assert "baixar a lista dos clientes dela" in public["terms_text"]
     assert "administrador do sistema" in public["terms_text"]
+
+
+def test_logo_fideliza_e_a_marca_padrao_do_produto(client):
+    """Logo aprovada por Eduardo em 2026-12-26: Fideliza é a marca
+    padrão do produto (entrada, painel sem logo própria, ícone da
+    aba), sem substituir a logomarca de nenhuma loja."""
+    home = client.get("/").text
+    assert "<title>Fideliza — Entrar</title>" in home
+    assert "/static/fideliza-logo.png?v=2026-12-26-fideliza" in home
+    # Logo e símbolo vêm do base64 embutido em app/brand.py (sem
+    # arquivo binário no repositório) e são PNG válidos.
+    logo = client.get("/static/fideliza-logo.png")
+    assert logo.status_code == 200
+    assert logo.headers["content-type"].startswith("image/png")
+    assert logo.content == FIDELIZA_LOGO_PNG
+    assert Image.open(io.BytesIO(logo.content)).size == (680, 203)
+    for rota in ("/static/favicon.png", "/favicon.ico"):
+        simbolo = client.get(rota)
+        assert simbolo.status_code == 200, rota
+        assert simbolo.headers["content-type"].startswith("image/png")
+        assert simbolo.content == FIDELIZA_SYMBOL_PNG
+        assert Image.open(io.BytesIO(simbolo.content)).size == (192, 192)
+    admin = client.get("/admin").text
+    assert "<title>Fideliza — Painel da Loja</title>" in admin
+    assert 'alt="Fideliza"' in admin
+    # Página do cliente: assinatura discreta do produto, identidade
+    # da loja continua sendo a dela (nome/logo próprios).
+    loja = client.get("/loja/acai-do-cais").text
+    assert "Fideliza · cartão fidelidade" in loja
+
+    # Loja recém-criada nasce com a Fideliza nas páginas do cliente;
+    # ADM da loja troca pela própria e, ao remover, volta Fideliza.
+    super_admin = login(client)
+    store = create_store(client, super_admin).json()
+    pagina = client.get("/loja/pizzaria-do-ze").text
+    assert 'id="storeLogo" src="/static/favicon.png?v=2026-12-26-fideliza"' in pagina
+    admin_b = login(client, "pizzariaze", "pizza12345")
+    sent = client.put(f"/api/businesses/{store['id']}/logo",
+                      headers=admin_b,
+                      json={"image_base64": _logo_base64()})
+    assert sent.status_code == 200, sent.text
+    assert sent.json()["logo_url"] in client.get(
+        "/loja/pizzaria-do-ze").text
+    # ADM geral não troca logo de loja gerenciada.
+    assert client.put(f"/api/businesses/{store['id']}/logo",
+                      headers=super_admin,
+                      json={"image_base64": _logo_base64()}
+                      ).status_code == 403
+    assert client.request(
+        "DELETE", f"/api/businesses/{store['id']}/logo",
+        headers=admin_b).status_code == 200
+    pagina = client.get("/loja/pizzaria-do-ze").text
+    assert 'id="storeLogo" src="/static/favicon.png?v=2026-12-26-fideliza"' in pagina
+    assert f'rel="icon" type="image/png" href="/static/favicon.png?v=2026-12-26-fideliza"' in pagina

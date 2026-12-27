@@ -25,6 +25,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import create_engine, delete, func, select
 from sqlalchemy.orm import Session, sessionmaker
 
+from .brand import FIDELIZA_LOGO_PNG, FIDELIZA_SYMBOL_PNG
 from .config import GoogleWalletConfigError, Settings
 from .crypto import (blind_index, configure_crypto, normalize_name,
                      normalize_phone)
@@ -929,7 +930,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     session_factory = sessionmaker(bind=engine, autoflush=False,
                                    expire_on_commit=False)
 
-    app = FastAPI(title="Cartão Fidelidade Wallet", version="1.0.0")
+    app = FastAPI(title="Fideliza", version="1.0.0")
     app.state.settings = settings
     app.state.session_factory = session_factory
     app.state.last_inactivity_purge = None
@@ -1387,11 +1388,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/favicon.ico")
     def favicon_ico():
         # Navegador pede /favicon.ico sozinho: responde o ícone
-        # padrão do sistema (estrela em fundo verde), nunca o globo
+        # padrão do produto (símbolo Fideliza), nunca o globo
         # genérico. Nas páginas da loja o <link rel="icon"> aponta
         # para a logomarca dela e tem prioridade sobre este.
-        return FileResponse(STATIC_DIR / "favicon.png",
-                            media_type="image/png", headers=NO_CACHE)
+        return Response(FIDELIZA_SYMBOL_PNG,
+                        media_type="image/png", headers=NO_CACHE)
 
     @app.get("/admin")
     def admin_page():
@@ -1414,14 +1415,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             url = logo_url(business)
             if url:
                 page = page.replace(
-                    'href="/static/favicon.svg?v=2026-12-25-icone-aba"',
+                    'href="/static/favicon.png?v=2026-12-26-fideliza"',
                     f'href="{html_lib.escape(url, quote=True)}"', 1)
                 page = page.replace(
-                    'href="/static/favicon.png?v=2026-12-25-icone-aba"',
+                    'href="/static/favicon.png?v=2026-12-26-fideliza"',
                     f'href="{html_lib.escape(url, quote=True)}"', 1)
-                # A logo pode ser PNG/JPG/WEBP: sem type fixo de SVG.
+                # Loja com logomarca própria: ela substitui a
+                # Fideliza também no cartão da página do cliente.
                 page = page.replace(
-                    '<link rel="icon" type="image/svg+xml"',
+                    'id="storeLogo" '
+                    'src="/static/favicon.png?v=2026-12-26-fideliza" '
+                    'alt="Fideliza"',
+                    'id="storeLogo" src="'
+                    + html_lib.escape(url, quote=True)
+                    + '" alt="Logomarca da loja"', 1)
+                # A logo pode ser PNG/JPG/WEBP: sem type fixo.
+                page = page.replace(
+                    '<link rel="icon" type="image/png"',
                     '<link rel="icon"', 1)
         return HTMLResponse(page, headers=NO_CACHE)
 
@@ -1444,6 +1454,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/static/{filename}")
     def static_file(filename: str):
+        # Marca Fideliza embutida em texto base64 (app/brand.py):
+        # servida nas mesmas URLs de antes, sem arquivo binário no
+        # repositório. Tem prioridade sobre qualquer PNG antigo que
+        # ainda exista na pasta static do servidor.
+        if filename == "fideliza-logo.png":
+            return Response(FIDELIZA_LOGO_PNG,
+                            media_type="image/png", headers=NO_CACHE)
+        if filename == "favicon.png":
+            return Response(FIDELIZA_SYMBOL_PNG,
+                            media_type="image/png", headers=NO_CACHE)
         path = (STATIC_DIR / filename).resolve()
         if STATIC_DIR.resolve() not in path.parents or not path.is_file():
             raise HTTPException(404, "arquivo não encontrado")
